@@ -1,0 +1,4 @@
+# Python 3.10 or newer is required.
+# The application currently uses only the Python standard library.
+# Tkinter is required for the GUI and is included with standard Windows Python installations.
+# No third-party packages are currently needed.
