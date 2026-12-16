@@ -100,11 +100,17 @@ class SedentaryBurdenTracker:
         self._pending_position: Activity | None = None
         self._interval_samples = 0
         self._interval_mets: list[float] = []
+        self._last_update_recalculated = False
 
     @property
     def seconds_until_update(self) -> int:
         """Return the one-second samples remaining until the next calculation."""
         return self._samples_per_interval - self._interval_samples
+
+    @property
+    def last_update_recalculated(self) -> bool:
+        """Return whether the latest sample recalculated burden from valid MET."""
+        return self._last_update_recalculated
 
     @property
     def current_weight(self) -> float:
@@ -124,6 +130,7 @@ class SedentaryBurdenTracker:
 
     def update(self, met: float | None) -> Activity | None:
         """Accept one 1-second MET sample and update after a full interval."""
+        self._last_update_recalculated = False
         if met is not None:
             if not math.isfinite(met):
                 raise ValueError("MET must be finite.")
@@ -140,26 +147,21 @@ class SedentaryBurdenTracker:
         self._interval_samples = 0
         self._interval_mets.clear()
 
-        previous_value = self.value
-        next_position: Activity
-        if previous_value >= self.threshold:
-            next_position = "stand"
-        elif previous_value == 0:
+        if interval_met is not None:
+            self._last_update_recalculated = True
+            change = (
+                self.target_met - self.current_weight * interval_met
+            ) * self.interval_minutes
+            self.value = max(0.0, self.value + change)
+
+        if self.value >= self.threshold:
+            next_position: Activity = "stand"
+        elif self.value == 0:
             next_position = "sit"
         else:
             next_position = self.position
 
-        action = (
-            next_position if next_position != self.position else None
-        )
+        action = next_position if next_position != self.position else None
         if action is not None:
             self._pending_position = action
-
-        if interval_met is None:
-            return action
-
-        change = (
-            self.target_met - self.current_weight * interval_met
-        ) * self.interval_minutes
-        self.value = max(0.0, previous_value + change)
         return action

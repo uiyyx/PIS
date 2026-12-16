@@ -16,7 +16,14 @@ from pathlib import Path
 from threading import Thread
 from typing import Literal, Protocol
 
-from biofeedback_metrics import SedentaryBurdenTracker, estimate_met
+from biofeedback_metrics import (
+    BURDEN_THRESHOLD,
+    MET_TARGET,
+    SITTING_WEIGHT,
+    STANDING_WEIGHT,
+    SedentaryBurdenTracker,
+    estimate_met,
+)
 from cardioban_device import normalize_ble_address
 
 Action = Literal["sit", "stand"]
@@ -36,6 +43,8 @@ class _GUI(Protocol):
     def update_metrics(self, **values: object) -> None: ...
 
     def show_action(self, action: Action) -> None: ...
+
+    def log_burden_update(self, old_value: float, new_value: float) -> None: ...
 
     def close(self) -> None: ...
 
@@ -71,6 +80,24 @@ class BiofeedbackController:
             self.profile["ParticipantID"] = initial_profile["ParticipantID"]
         self.hrmax = float(self.profile["HRmaxEstimated"])
         self.hrrest = float(self.profile["RestHeartRate"])
+        self.burden_settings = {
+            "WStand": float(
+                initial_profile.get("WStand", STANDING_WEIGHT)
+            ),
+            "WSit": float(initial_profile.get("WSit", SITTING_WEIGHT)),
+            "WTarget": float(initial_profile.get("WTarget", MET_TARGET)),
+            "Threshold": float(
+                initial_profile.get("Threshold", BURDEN_THRESHOLD)
+            ),
+        }
+        if not all(
+            math.isfinite(value) and value > 0
+            for value in self.burden_settings.values()
+        ):
+            raise ValueError(
+                "W Stand, W Sit, W Target, and Threshold must be positive "
+                "finite numbers."
+            )
         self.connection_ready = connection_ready
         self.device_id = normalize_ble_address(
             device_id or str(self.profile["BLEAddress"])
@@ -84,7 +111,12 @@ class BiofeedbackController:
             )
         self._on_recording_stopped = on_recording_stopped
         self.actions: list[dict[str, object]] = []
-        self._burden_tracker = SedentaryBurdenTracker()
+        self._burden_tracker = SedentaryBurdenTracker(
+            target_met=self.burden_settings["WTarget"],
+            sitting_weight=self.burden_settings["WSit"],
+            standing_weight=self.burden_settings["WStand"],
+            threshold=self.burden_settings["Threshold"],
+        )
         self._state_lock = threading.Lock()
         self.experiment_data: dict[str, object] = {
             "participant": self.profile.copy(),
@@ -98,6 +130,7 @@ class BiofeedbackController:
             "current_position": "sit",
             "met_value": None,
             "sedentary_burden": self._burden_tracker.value,
+            "burden_settings": self.burden_settings.copy(),
             "time_series": [],
         }
         self.gui: _GUI | None = None
@@ -206,7 +239,11 @@ class BiofeedbackController:
                 else None
             )
             with self._state_lock:
+                previous_burden = self._burden_tracker.value
                 action_to_show = self._burden_tracker.update(met)
+                burden_was_recalculated = (
+                    self._burden_tracker.last_update_recalculated
+                )
                 burden = self._burden_tracker.value
                 weight = self._burden_tracker.current_weight
                 countdown = self._burden_tracker.seconds_until_update
@@ -222,6 +259,8 @@ class BiofeedbackController:
                     burden,
                 )
 
+            if burden_was_recalculated:
+                self.gui.log_burden_update(previous_burden, burden)
             self.gui.update_metrics(
                 LiveHeartRate=live_heart_rate,
                 MET=round(met, 2) if met is not None else None,

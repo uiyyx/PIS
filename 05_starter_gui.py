@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import tkinter as tk
 from collections.abc import Callable
 from importlib import import_module
 from tkinter import messagebox, ttk
 
-from biofeedback_metrics import estimate_hrmax
+from biofeedback_metrics import (
+    BURDEN_THRESHOLD,
+    MET_TARGET,
+    SITTING_WEIGHT,
+    STANDING_WEIGHT,
+    estimate_hrmax,
+)
 from cardioban_device import normalize_ble_address
+from gui_branding import create_application_header
 
 GENDER_CODES = {
-    "Male": 1,
     "Female": 2,
-    "Diverse": 3,
+    "Male": 1,
 }
 
 # For testing purposes: pre-fill the editable BLE address field.
@@ -46,26 +53,45 @@ class StarterGUI:
         self._poll_after_id: str | None = None
         self._unsubscribe_connection_status: Callable[[], None] | None = None
 
-        root.title("CardioBAN - Start")
-        root.minsize(560, 600)
+        root.title("Experiment Set-up | CardioBAN - IISM | KIT Karlsruhe")
+        root.minsize(600, 880)
         root.rowconfigure(0, weight=1)
         root.columnconfigure(0, weight=1)
         self.frame = ttk.Frame(root, padding=24)
         self.frame.grid(row=0, column=0, sticky="nsew")
+        self.frame.columnconfigure(0, weight=1)
 
-        ttk.Label(
+        header_frame, self._logo_image = create_application_header(
+            root,
             self.frame,
-            text="Participant Information",
-            font=("Segoe UI", 16, "bold"),
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 16))
+            "Experiment Set-up",
+        )
+        header_frame.grid(row=0, column=0, sticky="w", pady=(0, 16))
+
+        participant_frame = ttk.LabelFrame(
+            self.frame,
+            text="Participant Info",
+            padding=12,
+        )
+        participant_frame.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        participant_frame.columnconfigure(1, weight=1)
 
         self.gender = tk.IntVar(value=0)
         self.age = tk.StringVar()
         self.rest_heart_rate = tk.StringVar()
-        ttk.Label(self.frame, text="Gender").grid(
+        self.participant_id = tk.StringVar()
+        ttk.Label(participant_frame, text="Participant ID").grid(
+            row=0, column=0, sticky="w", padx=(0, 14), pady=6
+        )
+        ttk.Entry(
+            participant_frame,
+            textvariable=self.participant_id,
+        ).grid(row=0, column=1, sticky="ew", pady=6)
+
+        ttk.Label(participant_frame, text="Gender (at birth)").grid(
             row=1, column=0, sticky="w", padx=(0, 14), pady=6
         )
-        gender_frame = ttk.Frame(self.frame)
+        gender_frame = ttk.Frame(participant_frame)
         gender_frame.grid(row=1, column=1, sticky="w", pady=6)
         for label, code in GENDER_CODES.items():
             ttk.Radiobutton(
@@ -75,100 +101,116 @@ class StarterGUI:
                 value=code,
             ).pack(side="left", padx=(0, 8))
 
-        self.participant_id = tk.StringVar()
-        ttk.Label(self.frame, text="Participant ID").grid(
-            row=2, column=0, sticky="w", padx=(0, 14), pady=6
-        )
-        ttk.Entry(self.frame, textvariable=self.participant_id).grid(
-            row=2, column=1, sticky="ew", pady=6
-        )
-
         for row, (label, variable) in enumerate(
-            (("Age", self.age), ("RestHeartRate", self.rest_heart_rate)),
-            start=3,
+            (
+                ("Age", self.age),
+                ("Resting Heart Rate (bpm)", self.rest_heart_rate),
+            ),
+            start=2,
         ):
-            ttk.Label(self.frame, text=label).grid(
+            ttk.Label(participant_frame, text=label).grid(
                 row=row, column=0, sticky="w", padx=(0, 14), pady=6
             )
-            ttk.Entry(self.frame, textvariable=variable).grid(
+            ttk.Entry(participant_frame, textvariable=variable).grid(
                 row=row, column=1, sticky="ew", pady=6
             )
 
-        self.sex_at_birth = tk.StringVar(value="")
-        ttk.Label(self.frame, text="Sex at birth (for HRmax)").grid(
-            row=5, column=0, sticky="w", padx=(0, 14), pady=6
+        connection_frame = ttk.LabelFrame(
+            self.frame,
+            text="Connection and Experiment Start",
+            padding=12,
         )
-        sex_frame = ttk.Frame(self.frame)
-        sex_frame.grid(row=5, column=1, sticky="w", pady=6)
-        for label, value in (("Female", "female"), ("Male", "male")):
-            ttk.Radiobutton(
-                sex_frame,
-                text=label,
-                variable=self.sex_at_birth,
-                value=value,
-            ).pack(side="left", padx=(0, 8))
+        connection_frame.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+        connection_frame.columnconfigure(1, weight=1)
 
-        ttk.Label(self.frame, text="BLE Device Address").grid(
-            row=6, column=0, sticky="w", padx=(0, 14), pady=6
+        ttk.Label(connection_frame, text="BLE Device Address").grid(
+            row=0, column=0, sticky="w", padx=(0, 14), pady=6
         )
         self.target_device_id = tk.StringVar(
             value=DEFAULT_BLE_ADDRESS_FOR_TESTING
         )
         self._device_id_entry = ttk.Entry(
-            self.frame,
+            connection_frame,
             textvariable=self.target_device_id,
         )
-        self._device_id_entry.grid(row=6, column=1, sticky="ew", pady=6)
+        self._device_id_entry.grid(row=0, column=1, sticky="ew", pady=6)
         self._confirm_button = ttk.Button(
-            self.frame,
+            connection_frame,
             text="Confirm BLE Address and Search",
             command=self._confirm_device_id,
         )
         self._confirm_button.grid(
-            row=7, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+            row=1, column=0, columnspan=2, sticky="ew", pady=(8, 6)
         )
 
-        ttk.Label(self.frame, text="Connection:").grid(
-            row=8, column=0, sticky="w", padx=(0, 14), pady=6
+        ttk.Label(connection_frame, text="Connection:").grid(
+            row=2, column=0, sticky="w", padx=(0, 14), pady=6
         )
         self._connection_status = tk.StringVar(
             value="Enter the BLE address, then confirm to search."
         )
         self._connection_status_label = ttk.Label(
-            self.frame,
+            connection_frame,
             textvariable=self._connection_status,
             foreground="#9a6700",
         )
         self._connection_status_label.grid(
-            row=8, column=1, sticky="w", pady=6
+            row=2, column=1, sticky="w", pady=6
         )
         self._connected_device_value = tk.StringVar(
             value="Connected BLE address: —"
         )
         ttk.Label(
-            self.frame,
+            connection_frame,
             textvariable=self._connected_device_value,
-        ).grid(row=9, column=1, sticky="w", pady=6)
+        ).grid(row=3, column=1, sticky="w", pady=6)
 
         self._live_heart_rate = tk.StringVar(value="— bpm")
-        ttk.Label(self.frame, text="Current Heart Rate:").grid(
-            row=10, column=0, sticky="w", padx=(0, 14), pady=6
+        ttk.Label(connection_frame, text="Current Heart Rate:").grid(
+            row=4, column=0, sticky="w", padx=(0, 14), pady=6
         )
         ttk.Label(
-            self.frame,
+            connection_frame,
             textvariable=self._live_heart_rate,
-        ).grid(row=10, column=1, sticky="w", pady=6)
+        ).grid(row=4, column=1, sticky="w", pady=6)
 
         self._start_button = ttk.Button(
-            self.frame,
+            connection_frame,
             text="Start",
             command=self._start,
             state="disabled",
         )
         self._start_button.grid(
-            row=11, column=0, columnspan=2, sticky="ew", pady=(18, 0), ipady=6
+            row=5, column=0, columnspan=2, sticky="ew", pady=(18, 0), ipady=6
         )
-        self.frame.columnconfigure(1, weight=1)
+
+        supervisor_frame = ttk.LabelFrame(
+            self.frame,
+            text="Set up - only for supervisor",
+            padding=12,
+        )
+        supervisor_frame.grid(row=3, column=0, sticky="ew")
+        supervisor_frame.columnconfigure(1, weight=1)
+        self.w_stand = tk.StringVar(value=str(STANDING_WEIGHT))
+        self.w_sit = tk.StringVar(value=str(SITTING_WEIGHT))
+        self.w_target = tk.StringVar(value=str(MET_TARGET))
+        self.burden_threshold = tk.StringVar(value=str(BURDEN_THRESHOLD))
+        for row, (label, variable) in enumerate(
+            (
+                ("W Stand", self.w_stand),
+                ("W Sit", self.w_sit),
+                ("W Target", self.w_target),
+                ("Threshold", self.burden_threshold),
+            )
+        ):
+            ttk.Label(supervisor_frame, text=label).grid(
+                row=row, column=0, sticky="w", padx=(0, 14), pady=6
+            )
+            ttk.Entry(
+                supervisor_frame,
+                textvariable=variable,
+                width=24,
+            ).grid(row=row, column=1, sticky="ew", pady=6)
 
         info_stream = import_module("02_CardioBanBLE_info_stream")
         self._unsubscribe_connection_status = (
@@ -311,11 +353,36 @@ class StarterGUI:
             messagebox.showerror("Invalid Input", "Please select a gender.")
             return
 
-        sex_at_birth = self.sex_at_birth.get()
-        if sex_at_birth not in ("female", "male"):
+        sex_at_birth = next(
+            (
+                label.lower()
+                for label, code in GENDER_CODES.items()
+                if code == gender_code
+            ),
+            None,
+        )
+        if sex_at_birth is None:
             messagebox.showerror(
                 "Invalid Input",
-                "Please select sex at birth for the HRmax estimate.",
+                "Please select gender at birth for the HRmax estimate.",
+            )
+            return
+
+        try:
+            w_stand = float(self.w_stand.get())
+            w_sit = float(self.w_sit.get())
+            w_target = float(self.w_target.get())
+            threshold = float(self.burden_threshold.get())
+            if not all(
+                math.isfinite(value) and value > 0
+                for value in (w_stand, w_sit, w_target, threshold)
+            ):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror(
+                "Invalid Supervisor Settings",
+                "W Stand, W Sit, W Target, and Threshold must be positive "
+                "finite numbers.",
             )
             return
 
@@ -343,6 +410,10 @@ class StarterGUI:
             "RestHeartRate": resting_heart_rate,
             "HRmaxEstimated": maximum_heart_rate,
             "BLEAddress": device_id,
+            "WStand": w_stand,
+            "WSit": w_sit,
+            "WTarget": w_target,
+            "Threshold": threshold,
         }
         self._on_start(profile, device_id)
 

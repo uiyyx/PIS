@@ -45,12 +45,8 @@ class BiofeedbackMetricsTests(unittest.TestCase):
         tracker = SedentaryBurdenTracker(threshold=0.25)
         self.assertEqual(tracker.current_weight, 1.0)
 
-        self.assertIsNone(self._send_interval(tracker, 1.0))
-        self.assertAlmostEqual(tracker.value, 0.25)
-        self.assertEqual(tracker.position, "sit")
-
         self.assertEqual(self._send_interval(tracker, 1.0), "stand")
-        self.assertAlmostEqual(tracker.value, 0.5)
+        self.assertAlmostEqual(tracker.value, 0.25)
         self.assertEqual(tracker.position, "sit")
         self.assertEqual(tracker.current_weight, 1.0)
 
@@ -58,16 +54,21 @@ class BiofeedbackMetricsTests(unittest.TestCase):
         self.assertEqual(tracker.position, "stand")
         self.assertEqual(tracker.current_weight, 1.2)
 
-        self.assertIsNone(self._send_interval(tracker, 3.0))
-        self.assertEqual(tracker.value, 0.0)
+        self.assertIsNone(self._send_interval(tracker, 1.0))
+        self.assertAlmostEqual(tracker.value, 0.4)
         self.assertEqual(tracker.position, "stand")
 
-        self.assertEqual(self._send_interval(tracker, None), "sit")
+        self.assertEqual(self._send_interval(tracker, 3.0), "sit")
         self.assertEqual(tracker.value, 0.0)
         self.assertEqual(tracker.position, "stand")
         self.assertEqual(tracker.current_weight, 1.2)
 
         tracker.confirm_position("sit")
+        self.assertEqual(tracker.position, "sit")
+        self.assertEqual(tracker.current_weight, 1.0)
+
+        self.assertIsNone(self._send_interval(tracker, None))
+        self.assertEqual(tracker.value, 0.0)
         self.assertEqual(tracker.position, "sit")
         self.assertEqual(tracker.current_weight, 1.0)
 
@@ -84,6 +85,7 @@ class BiofeedbackMetricsTests(unittest.TestCase):
 
         self.assertIsNone(self._send_interval(tracker, None))
         self.assertEqual(tracker.value, previous_value)
+        self.assertFalse(tracker.last_update_recalculated)
 
     @staticmethod
     def _send_interval(

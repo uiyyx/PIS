@@ -11,12 +11,15 @@ from importlib import import_module
 from tkinter import messagebox, ttk
 from typing import Literal
 
+from gui_branding import create_application_header
+
 Action = Literal["sit", "stand"]
 MetricValue = object
 GUIUpdate = (
     tuple[Literal["metrics"], dict[str, MetricValue]]
     | tuple[Literal["action"], Action]
     | tuple[Literal["connection"], tuple[bool, str | None]]
+    | tuple[Literal["burden"], tuple[float, float, float]]
 )
 
 PARTICIPANT_METRIC_NAMES = (
@@ -34,7 +37,7 @@ LIVE_METRIC_NAMES = (
 METRIC_NAMES = PARTICIPANT_METRIC_NAMES + LIVE_METRIC_NAMES
 
 METRIC_LABELS = {
-    "Gender": "Gender",
+    "Gender": "Gender (at birth)",
     "Age": "Age",
     "RestHeartRate": "Resting Heart Rate (bpm)",
     "LiveHeartRate": "Heart Rate (bpm)",
@@ -117,10 +120,16 @@ class BiofeedbackGUI:
         )
         self._start_monotonic = time.monotonic()
 
-        self.root.title("CardioBAN Biofeedback")
-        self.root.minsize(700, 720)
-        self._container = ttk.Frame(self.root, padding=24)
+        self.root.title("Experiment | CardioBAN - IISM | KIT Karlsruhe")
+        self.root.minsize(700, 900)
+        self._container = ttk.Frame(self.root, padding=16)
         self._container.pack(fill="both", expand=True)
+        self._header_frame, self._logo_image = create_application_header(
+            self.root,
+            self._container,
+            "Experiment",
+        )
+        self._header_frame.pack(anchor="w", pady=(0, 12))
         self._build_widgets()
         self._append_log(f"Start time: {self._start_time}")
         if self._on_start_time is not None:
@@ -146,6 +155,11 @@ class BiofeedbackGUI:
         if action not in ACTION_TEXT:
             raise ValueError(f"Unsupported action: {action!r}")
         self._updates.put(("action", action))
+
+    def log_burden_update(self, old_value: float, new_value: float) -> None:
+        """Queue a burden update for the experiment log from any thread."""
+        elapsed = time.monotonic() - self._start_monotonic
+        self._updates.put(("burden", (elapsed, old_value, new_value)))
 
     def update_connection_status(
         self,
@@ -173,13 +187,11 @@ class BiofeedbackGUI:
 
     def _build_widgets(self) -> None:
         parent = self._container
-        ttk.Label(
+        connection_frame = ttk.LabelFrame(
             parent,
-            text="Live Sensor Data",
-            font=("Segoe UI", 18, "bold"),
-        ).pack(anchor="w", pady=(0, 12))
-
-        connection_frame = ttk.Frame(parent)
+            text="Bio-Signal Connection",
+            padding=10,
+        )
         connection_frame.pack(fill="x", pady=(0, 12))
         ttk.Label(connection_frame, text="Connection:").grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=2
@@ -254,7 +266,7 @@ class BiofeedbackGUI:
         log_frame.pack(fill="x", pady=(12, 0))
         self._experiment_log = tk.Listbox(
             log_frame,
-            height=10,
+            height=4,
             exportselection=False,
             font=("Segoe UI", 9),
         )
@@ -304,6 +316,8 @@ class BiofeedbackGUI:
                 self._apply_metrics(update[1])
             elif update[0] == "action":
                 self._apply_action(update[1])
+            elif update[0] == "burden":
+                self._append_burden_update(*update[1])
             else:
                 self._apply_connection_status(*update[1])
 
@@ -392,6 +406,19 @@ class BiofeedbackGUI:
     def _append_log(self, entry: str) -> None:
         self._experiment_log.insert(tk.END, entry)
         self._experiment_log.see(tk.END)
+
+    def _append_burden_update(
+        self,
+        elapsed_seconds: float,
+        old_value: float,
+        new_value: float,
+    ) -> None:
+        delta = new_value - old_value
+        self._append_log(
+            f"Sedentary Burden at {elapsed_seconds:.1f}s: "
+            f"{old_value:.2f} -> {new_value:.2f} MET-min "
+            f"(delta {delta:+.2f})"
+        )
 
     def _confirm_exit(self) -> None:
         if not messagebox.askyesno(

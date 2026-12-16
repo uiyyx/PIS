@@ -10,12 +10,16 @@ class _FakeGUI:
     def __init__(self) -> None:
         self.metric_updates: list[dict[str, object]] = []
         self.actions: list[str] = []
+        self.burden_updates: list[tuple[float, float]] = []
 
     def update_metrics(self, **values: object) -> None:
         self.metric_updates.append(values)
 
     def show_action(self, action: str) -> None:
         self.actions.append(action)
+
+    def log_burden_update(self, old_value: float, new_value: float) -> None:
+        self.burden_updates.append((old_value, new_value))
 
 
 class BiofeedbackControllerTests(unittest.TestCase):
@@ -46,6 +50,39 @@ class BiofeedbackControllerTests(unittest.TestCase):
         controller._processing_thread = worker
         worker.start()
         return controller, gui, worker
+
+    def test_uses_session_specific_burden_settings(self) -> None:
+        module = importlib.import_module(
+            "04_data_processing_and_change_trigger"
+        )
+        profile = {
+            "Gender": 1,
+            "SexAtBirth": "male",
+            "Age": 40,
+            "RestHeartRate": 60.0,
+            "HRmaxEstimated": 180.0,
+            "BLEAddress": "00:80:E1:26:9B:7A",
+            "WStand": 1.35,
+            "WSit": 0.9,
+            "WTarget": 1.7,
+            "Threshold": 2.25,
+        }
+
+        controller = module.BiofeedbackController(profile)
+
+        self.assertEqual(controller._burden_tracker.standing_weight, 1.35)
+        self.assertEqual(controller._burden_tracker.sitting_weight, 0.9)
+        self.assertEqual(controller._burden_tracker.target_met, 1.7)
+        self.assertEqual(controller._burden_tracker.threshold, 2.25)
+        self.assertEqual(
+            controller.experiment_data["burden_settings"],
+            {
+                "WStand": 1.35,
+                "WSit": 0.9,
+                "WTarget": 1.7,
+                "Threshold": 2.25,
+            },
+        )
 
     def test_updates_live_hr_met_burden_and_30_second_record(self) -> None:
         controller, gui, worker = self._make_controller()
@@ -91,6 +128,22 @@ class BiofeedbackControllerTests(unittest.TestCase):
             controller.stop_processing()
             worker.join(timeout=1.0)
 
+    def test_invalid_interval_is_not_logged_as_a_burden_update(self) -> None:
+        controller, gui, worker = self._make_controller()
+        try:
+            for _ in range(30):
+                controller.submit_sensor_sample(None)
+
+            deadline = time.monotonic() + 2.0
+            while len(gui.metric_updates) < 30 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            self.assertEqual(len(gui.metric_updates), 30)
+            self.assertEqual(gui.burden_updates, [])
+        finally:
+            controller.stop_processing()
+            worker.join(timeout=1.0)
+
     def test_countdown_resets_when_burden_interval_is_processed(self) -> None:
         controller, gui, worker = self._make_controller()
         try:
@@ -105,6 +158,7 @@ class BiofeedbackControllerTests(unittest.TestCase):
             update = gui.metric_updates[-1]
             self.assertEqual(update["BurdenCountdownSeconds"], 30)
             self.assertEqual(update["SedentaryBurden"], 0.25)
+            self.assertEqual(gui.burden_updates, [(0.0, 0.25)])
         finally:
             controller.stop_processing()
             worker.join(timeout=1.0)
@@ -113,7 +167,7 @@ class BiofeedbackControllerTests(unittest.TestCase):
         controller, gui, worker = self._make_controller()
         controller._burden_tracker.threshold = 0.25
         try:
-            for _ in range(60):
+            for _ in range(30):
                 controller.submit_sensor_sample(60.0)
 
             deadline = time.monotonic() + 2.0
@@ -121,7 +175,9 @@ class BiofeedbackControllerTests(unittest.TestCase):
                 time.sleep(0.01)
 
             self.assertEqual(gui.actions, ["stand"])
+            self.assertEqual(gui.burden_updates, [(0.0, 0.25)])
             self.assertEqual(gui.metric_updates[-1]["W"], 1.0)
+            self.assertEqual(gui.metric_updates[-1]["SedentaryBurden"], 0.25)
             self.assertEqual(
                 controller.experiment_data["current_position"],
                 "sit",

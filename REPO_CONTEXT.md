@@ -141,13 +141,18 @@ available.
 
 ### Starter UI
 
-`05_starter_gui.py` asks for participant ID, gender (Male/Female/Diverse), sex
-at birth for the HRmax equation, age, resting heart rate, and the printed BLE
-address. The address field is pre-filled with `00:80:E1:26:9B:7A` for testing
-purposes and remains editable. It validates the address, participant ID,
-gender, sex-at-birth selection, positive age/resting-heart-rate values, and
-HRrest below estimated HRmax. The search is retryable after a failed address
-lookup.
+`05_starter_gui.py` groups participant ID, gender at birth (Female/Male), age,
+and resting heart rate under `Participant Info`; the selected gender at birth
+also determines the HRmax equation. Connection controls and experiment start
+are grouped under `Connection and Experiment Start`. At the bottom,
+`Set up - only for supervisor` exposes W Stand, W Sit, W Target, and Threshold,
+initially prefilled from the model defaults. Edited values apply only to the
+current session and are included in its saved settings; the module-level
+defaults stay unchanged. Threshold is the burden level that triggers a
+stand-up request. The header reads `Experiment Set-up`; the window title
+identifies the app and the supplied IISM logo at `assets/iism_logo.png` is also
+used as its icon. The BLE address field is
+pre-filled with `00:80:E1:26:9B:7A` for testing purposes and remains editable.
 
 ### MET and activity feedback
 
@@ -160,23 +165,30 @@ lookup.
   `B(t) = max(0, B(t-Δt) + (MET_target - W(t) * MET(t)) * Δt)`, with
   `B(0) = 0` and `Δt = 0.5 min`. If the interval has no valid MET values, the
   burden is unchanged.
-- The position follows the slide's recurrence using the previous burden:
-  stand when `B(t-Δt) >= θ`, sit when `B(t-Δt) == 0`, otherwise keep the prior
-  position. The model updates position automatically; the GUI prompts the
-  participant to follow and acknowledge the action.
+- The position recommendation follows the slide's recurrence using the
+  newly calculated burden: stand when `B(t) >= θ`, sit when `B(t) == 0`,
+  otherwise keep the prior position. The model proposes the matching action
+  during that same 30-second update and changes the current position and W
+  only after the participant confirms it.
 - Developer-only defaults are grouped at the top of `biofeedback_metrics.py`:
   `MET_TARGET = 1.5`, `SITTING_WEIGHT = 1.0`, `STANDING_WEIGHT = 1.2`,
-  `BURDEN_THRESHOLD = 15.0`, and `BURDEN_INTERVAL_MINUTES = 0.5`. Edit these
-  source constants to tune the model; they are not user-facing settings.
+  `BURDEN_THRESHOLD = 15.0`, and `BURDEN_INTERVAL_MINUTES = 0.5`. The starter
+  GUI exposes per-session overrides for W Stand, W Sit, W Target, and Threshold
+  in the supervisor-only section; these do not modify the source defaults.
 
-`05_starter_gui.py` collects sex at birth separately from gender, plus age and
-HRrest; it validates HRrest is below the calculated HRmax. `03_gui.py` groups gender, age, and resting heart rate under
+`05_starter_gui.py` collects gender at birth, age, and HRrest; it validates
+HRrest is below the calculated HRmax. `03_gui.py` groups gender at birth, age, and resting heart rate under
 `Participant Input Parameters`. Its live block shows rounded integer BPM,
 MET, current posture weight `W`, sedentary burden, and a countdown that resets
 after each half-minute burden calculation. A `None` BPM clears HR and MET without
 changing the current burden for an interval with no valid MET values. The
 heart-rate-to-MET estimate and sedentary-burden parameters are not clinically
 validated.
+Both application windows use the same IISM logo/header styling. GUI 03's
+header reads `Experiment`, groups connection status and BLE address under
+`Bio-Signal Connection`, and its experiment log records every 30-second
+burden calculation with valid MET data, including the previous value, new
+value, and signed delta.
 
 The JSON save path is `ExpData/ExpData_<participant>_<date>.json` (with a
 numeric suffix if needed). In addition to profile, device BLE address,
@@ -195,8 +207,8 @@ Tests are in `tests/`:
   matching.
 - `test_biofeedback_metrics.py`: HRmax/MET formulas, half-minute integration,
   automatic position transitions, and invalid intervals.
-- `test_biofeedback_controller.py`: live metric updates and 30-second
-  time-series recording.
+- `test_biofeedback_controller.py`: live metric updates, valid 30-second
+  burden-log transitions, and time-series recording.
 - `test_gui_metric_formatting.py`: whole-number live BPM and compact W display.
 
 Run it from the repository root:
@@ -205,10 +217,10 @@ Run it from the repository root:
 & '.\.venv\Scripts\python.exe' -m unittest discover -s tests -v
 ```
 
-The latest complete test run passed all 18 tests. Pylance reported no
-diagnostics for the modified application modules, and all seven changed Python
-modules passed a syntax parse. The bridge x64 Release build also succeeded.
-No automated Tkinter end-to-end UI test is present.
+The latest complete test run passed all 28 tests. A hidden Tk smoke check
+verified both branded headers, logo loading, and the rendered burden-log entry.
+The bridge x64 Release build also succeeded. No automated Tkinter end-to-end
+UI test is present.
 
 ## Repository and Git state at snapshot
 
