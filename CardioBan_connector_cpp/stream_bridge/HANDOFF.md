@@ -15,20 +15,21 @@ The user has a CardioBAN BLE and plans to continue on an Intel/AMD PC with
 64-bit Windows. Do not target 32-bit Windows: the supplied PLUX package is
 x64-only.
 
-## Work prepared in this folder
+## Implemented and verified
 
-- `main.cpp`: console prototype for CardioBAN BLE discovery, exact matching
+- `main.cpp`: console bridge for CardioBAN BLE discovery, exact matching
   against SDK-advertised identifiers, interactive device selection, BLE
   connection, characterized ECG channel selection, acquisition, SDK LSL
-  publishing, and orderly stop/disconnect.
+  publishing, and orderly stop/disconnect. Built and run on x64 Windows.
 - `CardioBanStreamBridge.vcxproj`: Release|x64 Visual Studio project using
   C++20, MSVC toolset v145, the local SDK package, and runtime DLL copying.
-- `README.md`: build/run instructions and unverified hardware assumptions.
-
-The prototype has **not** been compiled or run against hardware. The current
-ARM64 computer has no `cl`, `msbuild`, or other C++ compiler. Build and verify
-it on the x64 PC with Visual Studio 2026/Build Tools, the Desktop development
-with C++ workload, MSVC v145, and a Windows SDK.
+- `inspect_lsl_stream.py`: standalone LSL stream probe for hardware
+  validation.
+- `ecg_to_bpm.py`: bandpass filtering, QRS peak detection, quality checks,
+  and one-second mean BPM output from timestamped ECG samples.
+- `02_CardioBanBLE_info_stream.py`: LSL ECG reader integrated with the
+  converter; the simulated reader remains available as a test fallback.
+- `README.md`: build/run instructions and current hardware-validation status.
 
 The project expects the SDK at the sibling path
 `CardioBan_connector_cpp/plux-win-sdk-distribution-2026.10.16/plux-win-sdk-2026.10.16-windows-x64-msvc-md`.
@@ -36,24 +37,29 @@ The SDK distribution is currently untracked in Git; ensure it is available on
 the x64 PC, but do not accidentally commit the large SDK ZIP or extracted
 vendor files without deciding that explicitly.
 
+The bridge was verified with the device `PLUX20177A`; it exposed one
+`ECG (mV)` channel at 1000 Hz and published LSL data without reported
+publication failures. The live BPM estimates varied substantially (about
+80-150 BPM), so electrode contact and heart-rate accuracy still require
+validation against an independent reference.
+
 ## Existing Python structure
 
 - `01_master_thread_handler.py`: coordinates starter GUI, reader events, and
   live controller.
-- `02_CardioBanBLE_info_stream.py`: currently a dummy/test reader generating
-  simulated heart-rate events. Keep it as a testing fallback for now.
+- `02_CardioBanBLE_info_stream.py`: reads raw ECG from the LSL bridge and
+  emits one-second BPM events; the dummy reader remains available for tests.
 - `03_gui.py`: live Tkinter metrics, position prompts, experiment log, and
   save/exit UI.
 - `04_data_processing_and_change_trigger.py`: controller, worker queue, action
-  state, and JSON experiment output. Its current MET increment/decrement is a
-  placeholder and must be replaced with the real calculations and LSL inlet.
+  state, and JSON experiment output. Its MET increment/decrement remains a
+  placeholder; the ECG-to-BPM integration does not implement MET calculations.
 - `05_starter_gui.py`: participant and device input UI. It currently asks for
   `Gender`, age, resting heart rate, participant ID, and a device name. The
   HRmax calculation needs a separate male/female selection for sex at birth;
   the HRrest value is provided exogenously before the experiment.
-- `requirements.txt`: currently no third-party packages. Add a compatible
-  `pylsl` dependency when implementing the Python LSL inlet; its native
-  dependency must match the selected Python interpreter architecture.
+- `requirements.txt`: declares the Python LSL and ECG-processing dependencies;
+  verified in the Windows x64 virtual environment.
 
 ## Agreed calculation and recording behavior
 
@@ -84,27 +90,19 @@ estimator. The MET formula above was provided by the user.
 
 ## Hardware checks for the x64 PC
 
-1. Build the project and run `CardioBanStreamBridge.exe --list-only` with the
-   CardioBAN powered on and Bluetooth enabled.
-2. Check whether the SDK identifies it as `kCardioBan` over BLE and whether
-   its advertised serial/label corresponds to the human-written sticker. If
-   not, keep manual selection for testing and decide how to map sticker IDs.
-3. Connect and confirm the SDK exposes a characterized ECG channel. Validate
-   channel label, unit, sample rate, and acquisition values against the actual
-   sensor before selecting an ECG-to-BPM detector.
-4. Resolve the SDK LSL stream from Python, inspect channel count/timestamps and
-   capture sample values. The SDK docs report the CardioBAN stream as a
-   numeric `Biosignal` stream; they do not prove that this exact BLE model and
-   this exact ECG channel work.
-5. Implement/test QRS or peak detection from the actual raw ECG, followed by
-   the one-second BPM mean, MET, burden, GUI prompts, and 30-second JSON data.
-6. Integrate the C++ process and LSL inlet with `01_master_thread_handler.py`;
-   retain `02_CardioBanBLE_info_stream.py` as the dummy testing path.
+1. Start the bridge and Python application; the app currently expects the
+   bridge to be started separately.
+2. Confirm electrode placement/contact and compare live BPM against an
+   independent reference. The current detector emits estimates, but the
+   observed live range (about 80-150 BPM) is too variable to treat as
+   validated.
+3. Keep the existing MET/burden, GUI prompt, and 30-second JSON behavior
+   separate from the ECG-to-BPM implementation until their requirements and
+   calculations are confirmed.
 
 ## Transfer state
 
-The bridge source and notebook/data files are uncommitted local changes.
-Transfer them to the x64 PC by committing/pushing the intended source files or
-copying the working tree. Review `git status` first: the SDK distribution and
-participant experiment data are also untracked and should not be included
-accidentally.
+The bridge, ECG-to-BPM implementation, notebook/data files, and related
+integration changes are uncommitted local changes. Review `git status` before
+committing: the SDK distribution and participant experiment data are not
+intended for source control.

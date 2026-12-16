@@ -82,7 +82,7 @@ class BiofeedbackController:
         }
         self.gui: _GUI | None = None
         self._unsubscribe_connection_status: Callable[[], None] | None = None
-        self._sensor_samples: queue.Queue[int] = queue.Queue()
+        self._sensor_samples: queue.Queue[float] = queue.Queue()
         self._worker_stop = threading.Event()
         self._met_started = threading.Event()
         self._met_start_lock = threading.Lock()
@@ -147,8 +147,8 @@ class BiofeedbackController:
                 }
             )
 
-    def submit_sensor_sample(self, live_heart_rate: int) -> None:
-        """Queue a reader sample for background processing."""
+    def submit_sensor_sample(self, live_heart_rate: float) -> None:
+        """Queue a one-second mean BPM estimate for background processing."""
         if self.gui is None:
             raise RuntimeError("Start the controller before submitting samples")
         self._sensor_samples.put(live_heart_rate)

@@ -17,7 +17,7 @@ class _DeviceFoundEvent(Protocol):
 
 @runtime_checkable
 class _SensorSampleEvent(Protocol):
-    live_heart_rate: int
+    live_heart_rate: float
 
 
 @runtime_checkable
@@ -26,7 +26,7 @@ class _ReaderErrorEvent(Protocol):
 
 
 class _Controller(Protocol):
-    def submit_sensor_sample(self, live_heart_rate: int) -> None: ...
+    def submit_sensor_sample(self, live_heart_rate: float) -> None: ...
 
     def start(self, root: tk.Tk) -> object: ...
 
@@ -70,7 +70,7 @@ class MasterThreadHandler:
         self._info_stream.report_connection_status(False)
         self._stop_event.clear()
 
-        reader = self._info_stream.CardioBanBLEInfoStream()
+        reader = self._info_stream.LSLCardioBanBLEInfoStream()
         self._reader_thread = Thread(
             target=reader.run,
             args=(
@@ -112,7 +112,8 @@ class MasterThreadHandler:
                     )
             elif isinstance(event, _ReaderErrorEvent):
                 self._info_stream.report_connection_status(False)
-                self._starter.set_search_error(event.message)
+                if self._controller is None:
+                    self._starter.set_search_error(event.message)
 
         self.root.after(50, self._process_reader_events)
 

@@ -9,9 +9,9 @@ pipeline:
 4. Enable the SDK's built-in Lab Streaming Layer (LSL) output.
 5. Keep acquisition running until Enter is pressed, then stop and disconnect.
 
-The bridge publishes the SDK's numeric biosignal stream. It does not calculate
-BPM, MET, or sedentary burden; Python will consume the raw LSL signal and do
-that in a later integration step.
+The bridge publishes the SDK's numeric biosignal stream. The Python LSL reader
+consumes the one-channel raw ECG and `ecg_to_bpm.py` derives one-second mean
+BPM estimates. MET and sedentary-burden calculations remain separate work.
 
 ## Build on x64 Windows
 
@@ -44,8 +44,20 @@ Power on the CardioBAN BLE, enable Bluetooth, and run:
 
 The second command scans, prints the detected identifiers, and connects to the
 only result or prompts for a selection if multiple CardioBAN BLE devices are
-found. Start an LSL inlet in the Python application while the bridge is
-running; press Enter in the bridge console to stop it.
+found. Start the Python application or an LSL probe while the bridge is running;
+press Enter in the bridge console to stop it.
+
+To inspect the LSL stream independently of the GUI, run this from a second
+PowerShell window while the bridge is acquiring:
+
+```powershell
+& '.\.venv\Scripts\python.exe' '.\CardioBan_connector_cpp\stream_bridge\inspect_lsl_stream.py' --seconds 20
+```
+
+The probe resolves the `Biosignal` stream, reports its metadata, prints the
+first five samples, and estimates the observed sample rate from LSL
+timestamps. Install its Python dependency with
+`python -m pip install -r requirements.txt`.
 
 An exact `--selector VALUE` can match the advertised name, address, BLE serial,
 or BLE label shown as hex. The human-written sticker number is not guaranteed
@@ -54,12 +66,16 @@ device list for the initial hardware test; add a persistent sticker-to-device
 mapping only after confirming which SDK identifier is stable on the actual
 hardware.
 
-## Hardware validation still required
+## Hardware validation status
 
-- Confirm this exact CardioBAN BLE is classified as `kCardioBan` over BLE by
-  the SDK scanner.
-- Confirm the SDK exposes a characterized ECG sensor and the selected channel
-  is the intended raw ECG signal, with the expected unit and sample rate.
-- Confirm that the SDK-generated LSL stream resolves from the Python process
-  and that incoming sample values and timestamps are usable.
-- The project has not yet been compiled or run against hardware.
+Verified on x64 Windows with the CardioBAN BLE named `PLUX20177A`: the SDK
+scanner found and connected to it, and exposed one `ECG (mV)` channel at
+1000 Hz. The Python LSL inlet resolved the one-channel `Biosignal` stream and
+received 15,018 samples over 15 seconds; the bridge reported 30,548 data
+frames and zero LSL publication failures during a separate capture.
+
+The ECG-to-BPM converter produced estimates during the live capture, but they
+varied from about 80 to 150 BPM. Signal/contact quality and physiological
+accuracy are not yet established. Confirm electrode contact and compare
+against an independent heart-rate reference before relying on these values.
+This prototype is not clinically validated.
