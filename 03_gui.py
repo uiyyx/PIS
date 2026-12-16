@@ -19,13 +19,35 @@ GUIUpdate = (
     | tuple[Literal["connection"], tuple[bool, str | None]]
 )
 
-METRIC_NAMES = (
+PARTICIPANT_METRIC_NAMES = (
     "Gender",
     "Age",
     "RestHeartRate",
+)
+LIVE_METRIC_NAMES = (
     "LiveHeartRate",
     "MET",
+    "W",
+    "SedentaryBurden",
+    "BurdenCountdownSeconds",
 )
+METRIC_NAMES = PARTICIPANT_METRIC_NAMES + LIVE_METRIC_NAMES
+
+METRIC_LABELS = {
+    "Gender": "Gender",
+    "Age": "Age",
+    "RestHeartRate": "Resting Heart Rate (bpm)",
+    "LiveHeartRate": "Heart Rate (bpm)",
+    "MET": "MET",
+    "W": "W (current posture)",
+    "SedentaryBurden": "Sedentary Burden (MET-min)",
+    "BurdenCountdownSeconds": "Next Burden Update (s)",
+}
+GENDER_LABELS = {
+    1: "Male",
+    2: "Female",
+    3: "Diverse",
+}
 
 ACTION_TEXT: dict[Action, str] = {
     "sit": "Please sit down.",
@@ -34,6 +56,18 @@ ACTION_TEXT: dict[Action, str] = {
 PROMPT_SOUND_INTERVAL_MS = 1_000
 ACTION_BLINK_INTERVAL_MS = 250
 IDLE_ACTION_TEXT = "Stay as your are ;)"
+
+
+def _format_metric_value(name: str, value: MetricValue) -> str:
+    if value is None:
+        return "—"
+    if name == "Gender" and isinstance(value, int):
+        return GENDER_LABELS.get(value, str(value))
+    if name == "LiveHeartRate":
+        return f"{float(value):.0f}"
+    if name in ("RestHeartRate", "W"):
+        return f"{float(value):g}"
+    return str(value)
 
 
 class BiofeedbackGUI:
@@ -48,9 +82,9 @@ class BiofeedbackGUI:
         root: tk.Tk,
         initial_values: Mapping[str, MetricValue] | None = None,
         *,
-        met_threshold: float = 20.0,
+        burden_threshold: float = 15.0,
         connection_ready: bool = False,
-        device_name: str | None = None,
+        device_id: str | None = None,
         on_action_confirmed: Callable[[Action, float, str], None] | None = None,
         on_start_time: Callable[[str], None] | None = None,
         on_end_time: Callable[[str], None] | None = None,
@@ -60,7 +94,7 @@ class BiofeedbackGUI:
         poll_interval_ms: int = 50,
     ) -> None:
         self.root = root
-        self.met_threshold = float(met_threshold)
+        self.burden_threshold = float(burden_threshold)
         self._on_start_time = on_start_time
         self._on_end_time = on_end_time
         self._on_recording_stopped = on_recording_stopped
@@ -84,7 +118,7 @@ class BiofeedbackGUI:
         self._start_monotonic = time.monotonic()
 
         self.root.title("CardioBAN Biofeedback")
-        self.root.minsize(620, 480)
+        self.root.minsize(700, 720)
         self._container = ttk.Frame(self.root, padding=24)
         self._container.pack(fill="both", expand=True)
         self._build_widgets()
@@ -92,7 +126,7 @@ class BiofeedbackGUI:
         if self._on_start_time is not None:
             self._on_start_time(self._start_time)
 
-        self._apply_connection_status(connection_ready, device_name)
+        self._apply_connection_status(connection_ready, device_id)
         if initial_values:
             self._apply_metrics(initial_values)
         self._process_updates()
@@ -116,14 +150,14 @@ class BiofeedbackGUI:
     def update_connection_status(
         self,
         ready: bool,
-        device_name: str | None = None,
+        device_id: str | None = None,
     ) -> None:
         """Queue a connection change from any thread."""
-        if device_name is not None:
-            device_name = device_name.strip() or None
-        if ready and device_name is None:
-            raise ValueError("A device name is required when cardioBAN is ready")
-        self._updates.put(("connection", (ready, device_name)))
+        if device_id is not None:
+            device_id = device_id.strip() or None
+        if ready and device_id is None:
+            raise ValueError("A BLE address is required when CardioBAN is ready")
+        self._updates.put(("connection", (ready, device_id)))
 
     def close(self) -> None:
         """Stop the GUI timer and close the window."""
@@ -152,34 +186,42 @@ class BiofeedbackGUI:
         )
         self._connection_status_label = ttk.Label(connection_frame)
         self._connection_status_label.grid(row=0, column=1, sticky="w", pady=2)
-        self._device_name_label = ttk.Label(connection_frame)
-        self._device_name_label.grid(
+        self._device_id_label = ttk.Label(connection_frame)
+        self._device_id_label.grid(
             row=1, column=0, columnspan=2, sticky="w", pady=2
         )
 
-        values_frame = ttk.Frame(parent)
-        values_frame.pack(fill="x", pady=(0, 18))
-        values_frame.columnconfigure(1, weight=1)
+        metric_groups = (
+            (
+                "Participant Input Parameters",
+                PARTICIPANT_METRIC_NAMES,
+            ),
+            ("Live Metrics", LIVE_METRIC_NAMES),
+        )
+        for title, metric_names in metric_groups:
+            values_frame = ttk.LabelFrame(parent, text=title, padding=10)
+            values_frame.pack(fill="x", pady=(0, 12))
+            values_frame.columnconfigure(1, weight=1)
 
-        for row, name in enumerate(METRIC_NAMES):
-            ttk.Label(
-                values_frame,
-                text=f"{name}:",
-                font=("Segoe UI", 12),
-            ).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=5)
+            for row, name in enumerate(metric_names):
+                ttk.Label(
+                    values_frame,
+                    text=f"{METRIC_LABELS[name]}:",
+                    font=("Segoe UI", 12),
+                ).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=5)
 
-            value = tk.StringVar(value="—")
-            self._values[name] = value
-            entry = ttk.Entry(
-                values_frame,
-                textvariable=value,
-                state="readonly",
-                font=("Segoe UI", 12),
-                width=24,
-            )
-            entry.grid(row=row, column=1, sticky="ew", pady=5)
-            if name == "MET":
-                self._met_entry = entry
+                value = tk.StringVar(value="—")
+                self._values[name] = value
+                entry = ttk.Entry(
+                    values_frame,
+                    textvariable=value,
+                    state="readonly",
+                    font=("Segoe UI", 12),
+                    width=24,
+                )
+                entry.grid(row=row, column=1, sticky="ew", pady=5)
+                if name == "SedentaryBurden":
+                    self._burden_entry = entry
 
         self._action_frame = ttk.LabelFrame(
             parent,
@@ -198,7 +240,7 @@ class BiofeedbackGUI:
         self._action_label.pack(fill="both", expand=True, pady=(8, 16))
         self._confirm_position_button = ttk.Button(
             self._action_frame,
-            text="Confirm Position Change",
+            text="Acknowledge Action",
             command=self._confirm_position_change,
             state="disabled",
         )
@@ -273,33 +315,33 @@ class BiofeedbackGUI:
     def _apply_connection_status(
         self,
         ready: bool,
-        device_name: str | None,
+        device_id: str | None,
     ) -> None:
-        if ready and (device_name is None or not device_name.strip()):
-            raise ValueError("A device name is required when cardioBAN is ready")
+        if ready and (device_id is None or not device_id.strip()):
+            raise ValueError("A BLE address is required when CardioBAN is ready")
 
         self._connection_status_label.configure(
             text="Connected" if ready else "Disconnected",
             foreground="#2e7d32" if ready else "#b71c1c",
         )
-        self._device_name_label.configure(
-            text=f"Device: {device_name}" if device_name else "Device: —"
+        self._device_id_label.configure(
+            text=f"BLE address: {device_id}" if device_id else "BLE address: —"
         )
 
     def _apply_metrics(self, values: Mapping[str, MetricValue]) -> None:
         for name, value in values.items():
-            self._values[name].set("—" if value is None else str(value))
+            self._values[name].set(_format_metric_value(name, value))
 
-        if "MET" in values:
+        if "SedentaryBurden" in values:
             try:
-                met_value = values["MET"]
+                burden = values["SedentaryBurden"]
                 above_threshold = (
-                    met_value is not None
-                    and float(met_value) >= self.met_threshold
+                    burden is not None
+                    and float(burden) >= self.burden_threshold
                 )
             except (TypeError, ValueError):
                 above_threshold = False
-            self._met_entry.configure(
+            self._burden_entry.configure(
                 foreground="#c62828" if above_threshold else "#202020"
             )
 

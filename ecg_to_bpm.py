@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Sequence
 
 import numpy as np
-from scipy.signal import butter, find_peaks, sosfiltfilt
+from scipy.signal import butter, find_peaks, peak_widths, sosfiltfilt
 
 
 MIN_HEART_RATE_BPM = 30.0
@@ -23,6 +23,9 @@ MAX_RR_RELATIVE_MAD = 0.2
 MAX_RR_COEFFICIENT_VARIATION = 0.25
 MIN_SIGNAL_TO_NOISE_RATIO = 6.0
 MAX_CLIPPED_SAMPLE_FRACTION = 0.01
+MAX_SECONDARY_PEAK_INTERVAL_SECONDS = 0.4
+SECONDARY_PEAK_MAX_PROMINENCE_RATIO = 0.5
+SECONDARY_PEAK_MIN_WIDTH_RATIO = 1.3
 
 
 class ECGToBPMConverter:
@@ -185,12 +188,46 @@ class ECGToBPMConverter:
             1,
             int(self._sample_rate_hz * 60.0 / MAX_HEART_RATE_BPM),
         )
-        peaks, _ = find_peaks(
+        peaks, properties = find_peaks(
             magnitude,
             height=threshold,
             distance=minimum_distance,
             prominence=threshold * 0.5,
         )
+        if peaks.size > 1:
+            widths = peak_widths(magnitude, peaks, rel_height=0.5)[0]
+            prominences = properties["prominences"]
+            keep = np.ones(peaks.size, dtype=bool)
+            for index in range(peaks.size - 1):
+                if not keep[index] or not keep[index + 1]:
+                    continue
+                if (
+                    peaks[index + 1] - peaks[index]
+                    > self._sample_rate_hz
+                    * MAX_SECONDARY_PEAK_INTERVAL_SECONDS
+                ):
+                    continue
+
+                first_is_secondary = (
+                    prominences[index]
+                    <= prominences[index + 1]
+                    * SECONDARY_PEAK_MAX_PROMINENCE_RATIO
+                    and widths[index]
+                    >= widths[index + 1] * SECONDARY_PEAK_MIN_WIDTH_RATIO
+                )
+                second_is_secondary = (
+                    prominences[index + 1]
+                    <= prominences[index]
+                    * SECONDARY_PEAK_MAX_PROMINENCE_RATIO
+                    and widths[index + 1]
+                    >= widths[index] * SECONDARY_PEAK_MIN_WIDTH_RATIO
+                )
+                if first_is_secondary:
+                    keep[index] = False
+                elif second_is_secondary:
+                    keep[index + 1] = False
+            peaks = peaks[keep]
+
         peak_times = window_timestamps[peaks]
         rr_intervals = np.diff(peak_times)
         valid_rr = (rr_intervals >= 60.0 / MAX_HEART_RATE_BPM) & (

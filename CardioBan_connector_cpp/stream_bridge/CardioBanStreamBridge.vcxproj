@@ -29,7 +29,7 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <PluxSdkRoot Condition="'$(PluxSdkRoot)'==''">$(MSBuildProjectDirectory)\..\plux-win-sdk-distribution-2026.10.16\plux-win-sdk-2026.10.16-windows-x64-msvc-md</PluxSdkRoot>
+    <PluxSdkRoot Condition="'$(PluxSdkRoot)'==''">$(MSBuildProjectDirectory)\plux-win-sdk-distribution-2026.10.16\plux-win-sdk-2026.10.16-windows-x64-msvc-md</PluxSdkRoot>
     <PluxSdkIncludeDir>$(PluxSdkRoot)\include</PluxSdkIncludeDir>
     <PluxSdkLibDir>$(PluxSdkRoot)\lib</PluxSdkLibDir>
     <PluxSdkBinDir>$(PluxSdkRoot)\bin</PluxSdkBinDir>

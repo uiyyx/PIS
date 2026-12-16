@@ -9,59 +9,54 @@ details against source before making changes.
 PIS is a Windows x64 Python/Tkinter biofeedback prototype. Its current hardware
 path is a CardioBAN BLE ECG sensor, a PLUX Windows SDK C++ bridge, Lab Streaming
 Layer (LSL), and a Python reader. Python derives one-second BPM estimates from
-the raw ECG and forwards them to the application. The repository also contains
-participant-entry and live feedback GUIs, but the live MET logic remains a
-placeholder.
+the raw ECG, calculates HR-based MET and sedentary burden, and updates the live
+GUI. The app starts the bridge only after the user enters the requested
+device's printed BLE address.
 
 The root `README.md` contains only the project title. The more useful hardware
 instructions and current measurements are in
 `CardioBan_connector_cpp/stream_bridge/README.md`. That folder also contains
-`HANDOFF.md`; use this file for the broader current-state overview, but check
-the implementation because some calculation details in the handoff are
-proposals rather than working code.
+`HANDOFF.md`; both documents are updated to describe the current integration,
+but source remains authoritative.
 
 ## Current data path
 
-1. `CardioBanStreamBridge.exe` scans for the CardioBAN BLE using the PLUX SDK,
-   connects to the selected device, selects its characterized ECG channel, and
-   publishes the signal as an LSL `Biosignal` stream. The bridge is a separate
-   process and is not launched by the Python application.
-2. `01_master_thread_handler.py` opens the starter GUI, starts the LSL reader
-   thread after device-name confirmation, routes reader events, and creates the
-   live controller/GUI after the user starts.
-3. `02_CardioBanBLE_info_stream.py` resolves LSL streams of type `Biosignal`,
-   requires a unique stream and exactly one channel, reads timestamped samples,
-   and feeds them to `ECGToBPMConverter`. It reports a device-found event after
-   opening the inlet and sends only non-`None` BPM values as `SensorSample`
-   events. A dummy heart-rate reader remains in this module as a fallback, but
-   the master currently selects the LSL reader.
-4. `ecg_to_bpm.py` performs rolling ECG analysis and produces a result for each
-   completed second. The `04_data_processing_and_change_trigger.py` controller
-   queues these BPM values and updates the GUI's `LiveHeartRate` metric.
-5. `03_gui.py` displays participant values, connection status, live heart rate,
-   MET, sit/stand prompts, and an experiment log. It saves the experiment
-   record as JSON through the controller.
+1. `01_master_thread_handler.py` opens the starter GUI. After the user enters
+   the BLE address and confirms, it starts the reader worker; after the user
+   presses Start, it replaces the starter GUI with the live controller/GUI.
+2. `02_CardioBanBLE_info_stream.py` starts the bridge with `--selector` set to
+   the requested address. It matches LSL streams by the same exact address in
+   stream name/source metadata, ignores other `Biosignal` streams, requires one
+   matching stream and one channel, and opens an inlet.
+3. The bridge scans/connects only to the selector's device, chooses its
+   characterized ECG channel, and publishes it as an LSL `Biosignal` stream.
+   The reader reports ready after it receives samples from that stream.
+4. `ecg_to_bpm.py` produces a one-second BPM result or `None` when the ECG
+   quality checks fail. Every completed second, including invalid results, is
+   forwarded as a sensor event.
+5. `04_data_processing_and_change_trigger.py` calculates MET for valid BPM,
+   updates sedentary burden at 30-second intervals, and records a 30-second
+   metric time series. `03_gui.py` groups participant inputs separately from
+   live heart rate, MET, current W, burden, and a seconds-to-next-update
+   countdown; it also displays prompts and experiment status.
 
 ### Launch sequence
 
-From the repository root in PowerShell, start the bridge and leave its console
-open while it acquires:
-
-```powershell
-& '.\CardioBan_connector_cpp\stream_bridge\out\x64\Release\CardioBanStreamBridge.exe'
-```
-
-In another PowerShell window, start the Python app:
+From the repository root in PowerShell, start the Python app:
 
 ```powershell
 & '.\.venv\Scripts\python.exe' '.\01_master_thread_handler.py'
 ```
 
-The optional `--list-only` bridge argument scans and lists devices without
-connecting. The actual device seen during validation was named `PLUX20177A`.
-Enter a matching device name in the starter UI. The bridge selects a single
-discovered device automatically; with multiple devices it prompts for a
-selection. Press Enter in the bridge console to stop acquisition.
+The starter GUI pre-fills `00:80:E1:26:9B:7A` for testing purposes; the field
+remains editable. Replace it with the BLE address printed on another target
+device as six hexadecimal byte pairs. The user confirms each original device
+sticker has this code and asks us to treat it as fixed. The app normalizes
+input to uppercase colon notation, starts the bridge with the exact address
+selector, and requires the same address in the LSL stream metadata. No other
+devices need to be pre-enumerated. The `--list-only` bridge argument remains
+available for diagnostics. Exit Recording in the app stops the reader and
+bridge.
 
 `CardioBan_connector_cpp/stream_bridge/inspect_lsl_stream.py` is a standalone
 probe for checking stream metadata, samples, and observed rate without opening
@@ -87,11 +82,11 @@ chunks. A gap larger than 0.5 seconds resets its rolling state. It uses:
   interval, the prior valid BPM may be held for up to two seconds; otherwise
   the converter returns `None`.
 
-The LSL reader currently drops `None` outputs instead of forwarding an
-explicit invalid/missing reading. Consequently the GUI may continue showing
-the last value if the signal becomes noisy while LSL samples continue arriving.
-The reader only reports a stream-stall error when no samples arrive for more
-than five seconds.
+The LSL reader forwards `None` for each output second without a valid BPM.
+The controller clears the displayed heart rate and MET for that second and
+holds the current burden unchanged; it does not accumulate burden from invalid
+data. The reader reports a stream-stall error when no ECG samples arrive for
+more than five seconds.
 
 The thresholds are prototype signal-quality heuristics, not a medical
 validation. Synthetic tests pass, but the detector has not been shown to
@@ -113,14 +108,14 @@ Observed on this Windows x64 machine:
   `CardioBan_connector_cpp/stream_bridge/plux-win-sdk-distribution-2026.10.16/`.
   The x64 package directory is
   `plux-win-sdk-2026.10.16-windows-x64-msvc-md/`.
-- The current `.vcxproj` default `PluxSdkRoot` points to a distribution
-  directory one level above `stream_bridge`, while the package currently on
-  disk is inside `stream_bridge`. Before rebuilding, explicitly set
-  `/p:PluxSdkRoot=...` to the actual x64 package path, or deliberately correct
-  the project default. Do not assume a build from README defaults will find
-  this local SDK.
-- The scanner and bridge connected to `PLUX20177A` and exposed one
-  `ECG (mV)` channel at 1000 Hz. A Python LSL capture resolved a one-channel
+- The `.vcxproj` default `PluxSdkRoot` now points to the local ignored package
+  inside `stream_bridge`; the documented build command can use that default.
+- The x64 Release bridge was rebuilt successfully with the installed Visual
+  Studio Build Tools MSBuild and the default SDK path.
+- The scanner and bridge connected to `PLUX20177A`, reported BLE address
+  `00:80:E1:26:9B:7A` (matching the user's sticker-code example after
+  correcting the separator), and exposed one `ECG (mV)` channel at 1000 Hz.
+  A Python LSL capture resolved a one-channel
   1000 Hz `Biosignal` stream and received 15,018 samples in 15 seconds. In a
   separate capture the bridge reported 30,548 data frames and zero LSL
   publication failures.
@@ -129,56 +124,80 @@ Observed on this Windows x64 machine:
   physiological accuracy were not established. Confirm electrode placement
   and compare against an independent heart-rate reference before relying on
   the estimates. This is not a clinically validated system.
+- A pre-electrode app-driven integration test launched the bridge with the
+  requested address, matched the exact LSL stream, received samples, and shut
+  down the bridge cleanly. The converter emitted 20 invalid (`None`) windows
+  because no usable ECG was present without electrode contact.
 
 The bridge's LSL stream is the actual source for the Python reader. A CardioBAN
 being discoverable or the inlet opening only proves connection/stream
-availability; it does not prove that BPM values are accurate.
+availability; it does not prove that BPM values are accurate. Use the fixed
+sticker BLE address as the device-selection key under the current user
+assumption: match it exactly against the SDK scan result and the selected
+stream rather than selecting whichever `Biosignal` stream happens to be
+available.
 
 ## Application state and unfinished behavior
 
 ### Starter UI
 
-`05_starter_gui.py` asks for participant ID, gender (Male/Female/Diverse),
-age, resting heart rate, and device name. It validates non-empty participant
-ID, a selected gender, and positive age/resting-heart-rate values. Connection
-readiness and device-name comparison are case-insensitive. There is no separate
-sex-at-birth field for an HRmax equation.
+`05_starter_gui.py` asks for participant ID, gender (Male/Female/Diverse), sex
+at birth for the HRmax equation, age, resting heart rate, and the printed BLE
+address. The address field is pre-filled with `00:80:E1:26:9B:7A` for testing
+purposes and remains editable. It validates the address, participant ID,
+gender, sex-at-birth selection, positive age/resting-heart-rate values, and
+HRrest below estimated HRmax. The search is retryable after a failed address
+lookup.
 
 ### MET and activity feedback
 
-`04_data_processing_and_change_trigger.py` currently does **not** calculate
-MET from heart rate. Its placeholder increases MET by 5 each second while the
-activity state is `sit`, decreases it by 5 while `stand`, and triggers prompts
-using a default threshold of 20. The controller starts these updates after
-the first received BPM event. These values are not a physiological MET
-estimate.
+`biofeedback_metrics.py` implements:
 
-`HANDOFF.md` records possible/project-agreed formulas and alternative values,
-including HRmax formulas, a target MET, standing weight, and a threshold of 15.
-Those are not wired into the current controller and should not be treated as
-implemented requirements without confirming them with the user. The current
-GUI gender choices also do not capture all information needed by the noted
-sex-specific HRmax formulas.
+- `HRmax = 206 - 0.88 * age` for female at birth and
+  `HRmax = 208 - 0.7 * age` for male at birth.
+- `MET = clamp(1 + 9 * (HR - HRrest) / (HRmax - HRrest), 1, 12)`.
+- Every 0.5 minutes, use the mean of valid one-second MET values to apply
+  `B(t) = max(0, B(t-Δt) + (MET_target - W(t) * MET(t)) * Δt)`, with
+  `B(0) = 0` and `Δt = 0.5 min`. If the interval has no valid MET values, the
+  burden is unchanged.
+- The position follows the slide's recurrence using the previous burden:
+  stand when `B(t-Δt) >= θ`, sit when `B(t-Δt) == 0`, otherwise keep the prior
+  position. The model updates position automatically; the GUI prompts the
+  participant to follow and acknowledge the action.
+- Developer-only defaults are grouped at the top of `biofeedback_metrics.py`:
+  `MET_TARGET = 1.5`, `SITTING_WEIGHT = 1.0`, `STANDING_WEIGHT = 1.2`,
+  `BURDEN_THRESHOLD = 15.0`, and `BURDEN_INTERVAL_MINUTES = 0.5`. Edit these
+  source constants to tune the model; they are not user-facing settings.
 
-The current JSON save path is `ExpData/ExpData_<participant>_<date>.json`
-(with a numeric suffix if needed). The saved structure includes participant
-profile, device name, start/end timestamps, confirmed actions, positions, and
-the placeholder `met_value`. It does not currently store the raw ECG or a
-per-second HR/MET time series.
+`05_starter_gui.py` collects sex at birth separately from gender, plus age and
+HRrest; it validates HRrest is below the calculated HRmax. `03_gui.py` groups gender, age, and resting heart rate under
+`Participant Input Parameters`. Its live block shows rounded integer BPM,
+MET, current posture weight `W`, sedentary burden, and a countdown that resets
+after each half-minute burden calculation. A `None` BPM clears HR and MET without
+changing the current burden for an interval with no valid MET values. The
+heart-rate-to-MET estimate and sedentary-burden parameters are not clinically
+validated.
 
-The app also expects the C++ bridge to be started manually. There is no
-supervisor process to launch/stop the bridge automatically.
+The JSON save path is `ExpData/ExpData_<participant>_<date>.json` (with a
+numeric suffix if needed). In addition to profile, device BLE address,
+HRmax/HRrest, start/end times, and acknowledged prompts, the JSON includes a
+30-second `time_series` with elapsed time, latest BPM, MET, burden, and model
+position. Raw ECG is not saved. The app launches and stops the bridge process
+for the selected address.
 
 ## Tests and verification
 
-The focused test file is `tests/test_ecg_to_bpm.py`. It covers:
+Tests are in `tests/`:
 
-- Synthetic 72 BPM with noise.
-- Inverted ECG polarity.
-- Per-second averaging of alternating RR rates (expected mean 110 BPM in the
-  tested second).
-- Silence and noise not generating a BPM estimate.
-- Rejection of non-monotonic timestamps.
+- `test_ecg_to_bpm.py`: synthetic BPM, inverted polarity, one-second averaging,
+  noise/silence rejection, and invalid timestamps.
+- `test_cardioban_device.py`: BLE address normalization and exact LSL metadata
+  matching.
+- `test_biofeedback_metrics.py`: HRmax/MET formulas, half-minute integration,
+  automatic position transitions, and invalid intervals.
+- `test_biofeedback_controller.py`: live metric updates and 30-second
+  time-series recording.
+- `test_gui_metric_formatting.py`: whole-number live BPM and compact W display.
 
 Run it from the repository root:
 
@@ -186,44 +205,40 @@ Run it from the repository root:
 & '.\.venv\Scripts\python.exe' -m unittest discover -s tests -v
 ```
 
-At this snapshot all six tests pass. Pylance reported no diagnostics for the
-converter or its tests, and both files passed syntax checks. The C++ bridge
-build and hardware checks have been performed previously; no automated
-end-to-end GUI test is present.
+The latest complete test run passed all 18 tests. Pylance reported no
+diagnostics for the modified application modules, and all seven changed Python
+modules passed a syntax parse. The bridge x64 Release build also succeeded.
+No automated Tkinter end-to-end UI test is present.
 
 ## Repository and Git state at snapshot
 
-The latest commit observed was `3c20bab Add CardioBAN BLE stream bridge`.
-The following work is uncommitted:
+The latest commit observed was `a93badf v1, seperate gui and information
+system`. The implementation and documentation changes listed below are
+uncommitted:
 
-- Modified: `.gitignore`, `01_master_thread_handler.py`,
-  `02_CardioBanBLE_info_stream.py`,
+- Modified: `01_master_thread_handler.py`, `02_CardioBanBLE_info_stream.py`,
+  `03_gui.py`, `04_data_processing_and_change_trigger.py`, `05_starter_gui.py`,
+  `CardioBan_connector_cpp/stream_bridge/CardioBanStreamBridge.vcxproj`,
   `CardioBan_connector_cpp/stream_bridge/HANDOFF.md`,
-  `CardioBan_connector_cpp/stream_bridge/README.md`,
-  `04_data_processing_and_change_trigger.py`, and `requirements.txt`.
-- Untracked: `.vscode/`, the LSL probe, `ecg_to_bpm.py`, and `tests/`.
-- Python bytecode under `__pycache__/` is also currently shown as untracked.
-- `.venv/`, the SDK distribution, and bridge `obj/`/`out/` are local/generated
-  assets; the SDK and build outputs are covered by `.gitignore`. Do not add the
-  SDK, participant data, or generated binaries to source control by accident.
+  `CardioBan_connector_cpp/stream_bridge/README.md`, and `REPO_CONTEXT.md`.
+- Untracked: `biofeedback_metrics.py`, `cardioban_device.py`,
+  `tests/test_biofeedback_controller.py`, `tests/test_biofeedback_metrics.py`,
+  and `tests/test_cardioban_device.py`. `ecg_to_bpm.py` and
+  `tests/test_ecg_to_bpm.py` are existing tracked project files.
+- The `.venv/`, ignored SDK distribution, and bridge `obj/`/`out/` are local or
+  generated assets. Do not add the SDK, participant data, or generated binaries
+  to source control by accident.
 
-Review `git status --short` before staging or committing. In particular,
-inspect `.vscode/settings.json` and decide whether it belongs in the
-repository, and consider adding Python bytecode patterns to `.gitignore` if
-appropriate.
+Review `git status --short` before staging or committing.
 
 ## Suggested next steps
 
-1. Validate electrode contact and repeat a live capture while comparing the
-   output to an independent heart-rate reference. Do not tune the detector to
-   one unverified live reading.
-2. Resolve the SDK path mismatch before expecting a clean rebuild on another
-   machine. Keep the SDK itself out of Git unless the user explicitly decides
-   otherwise.
-3. Confirm the MET/activity requirements with the user, including which HRmax
-   method and inputs to use, target/threshold values, and whether missing BPM
-   must clear the GUI value. Implement this separately from ECG detection.
-4. Decide whether to retain per-second heart-rate/MET records in the JSON file
-   and whether the app should manage the bridge process or keep manual startup.
-5. Re-run focused tests and an end-to-end hardware check after any changes;
-   simulated ECG tests alone do not validate device accuracy.
+1. Verify the complete Tkinter workflow manually with the device sticker
+   address, including wrong-address retry, exact stream selection, Start,
+   missing-quality display, half-minute burden updates, automatic position
+   prompts, 30-second JSON record, and clean bridge shutdown.
+2. Repeat a live capture after improving electrode contact and compare BPM
+   against an independent heart-rate reference. Do not rely on the current
+   rejected/variable live estimates.
+3. Test with multiple simultaneously available CardioBAN LSL streams to ensure
+   the selected BLE address is the only one consumed.

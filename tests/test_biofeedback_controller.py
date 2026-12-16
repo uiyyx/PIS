@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import importlib
+import threading
+import time
+import unittest
+
+
+class _FakeGUI:
+    def __init__(self) -> None:
+        self.metric_updates: list[dict[str, object]] = []
+        self.actions: list[str] = []
+
+    def update_metrics(self, **values: object) -> None:
+        self.metric_updates.append(values)
+
+    def show_action(self, action: str) -> None:
+        self.actions.append(action)
+
+
+class BiofeedbackControllerTests(unittest.TestCase):
+    def _make_controller(self):
+        module = importlib.import_module(
+            "04_data_processing_and_change_trigger"
+        )
+        controller = module.BiofeedbackController(
+            {
+                "Gender": 1,
+                "SexAtBirth": "male",
+                "Age": 40,
+                "RestHeartRate": 60.0,
+                "HRmaxEstimated": 180.0,
+                "BLEAddress": "00:80:E1:26:9B:7A",
+                "ParticipantID": "test",
+            },
+            connection_ready=True,
+            device_id="00:80:E1:26:9B:7A",
+        )
+        gui = _FakeGUI()
+        controller.gui = gui
+        controller._recording_monotonic_start = time.monotonic() - 31.0
+        worker = threading.Thread(
+            target=controller._process_sensor_samples,
+            daemon=True,
+        )
+        controller._processing_thread = worker
+        worker.start()
+        return controller, gui, worker
+
+    def test_updates_live_hr_met_burden_and_30_second_record(self) -> None:
+        controller, gui, worker = self._make_controller()
+        try:
+            controller.submit_sensor_sample(130.0)
+            deadline = time.monotonic() + 2.0
+            while not gui.metric_updates and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            self.assertTrue(gui.metric_updates)
+            update = gui.metric_updates[-1]
+            self.assertEqual(update["LiveHeartRate"], 130.0)
+            self.assertAlmostEqual(update["MET"], 6.25)
+            self.assertEqual(update["W"], 1.0)
+            self.assertEqual(update["SedentaryBurden"], 0.0)
+            self.assertEqual(update["BurdenCountdownSeconds"], 29)
+            self.assertEqual(len(controller.experiment_data["time_series"]), 1)
+            self.assertEqual(
+                controller.experiment_data["time_series"][0]["hr_bpm"],
+                130.0,
+            )
+        finally:
+            controller.stop_processing()
+            worker.join(timeout=1.0)
+
+    def test_missing_heart_rate_clears_live_metrics_without_burden_growth(
+        self,
+    ) -> None:
+        controller, gui, worker = self._make_controller()
+        try:
+            controller.submit_sensor_sample(None)
+            deadline = time.monotonic() + 2.0
+            while not gui.metric_updates and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            self.assertTrue(gui.metric_updates)
+            update = gui.metric_updates[-1]
+            self.assertIsNone(update["LiveHeartRate"])
+            self.assertIsNone(update["MET"])
+            self.assertEqual(update["SedentaryBurden"], 0.0)
+            self.assertEqual(update["BurdenCountdownSeconds"], 29)
+        finally:
+            controller.stop_processing()
+            worker.join(timeout=1.0)
+
+    def test_countdown_resets_when_burden_interval_is_processed(self) -> None:
+        controller, gui, worker = self._make_controller()
+        try:
+            for _ in range(30):
+                controller.submit_sensor_sample(60.0)
+
+            deadline = time.monotonic() + 2.0
+            while len(gui.metric_updates) < 30 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            self.assertEqual(len(gui.metric_updates), 30)
+            update = gui.metric_updates[-1]
+            self.assertEqual(update["BurdenCountdownSeconds"], 30)
+            self.assertEqual(update["SedentaryBurden"], 0.25)
+        finally:
+            controller.stop_processing()
+            worker.join(timeout=1.0)
+
+    def test_weight_changes_after_recommended_action_is_confirmed(self) -> None:
+        controller, gui, worker = self._make_controller()
+        controller._burden_tracker.threshold = 0.25
+        try:
+            for _ in range(60):
+                controller.submit_sensor_sample(60.0)
+
+            deadline = time.monotonic() + 2.0
+            while not gui.actions and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            self.assertEqual(gui.actions, ["stand"])
+            self.assertEqual(gui.metric_updates[-1]["W"], 1.0)
+            self.assertEqual(
+                controller.experiment_data["current_position"],
+                "sit",
+            )
+
+            controller._record_action("stand", 60.0, "confirmed")
+
+            self.assertEqual(gui.metric_updates[-1], {"W": 1.2})
+            self.assertEqual(
+                controller.experiment_data["current_position"],
+                "stand",
+            )
+        finally:
+            controller.stop_processing()
+            worker.join(timeout=1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,12 +12,12 @@ from typing import Protocol, runtime_checkable
 
 @runtime_checkable
 class _DeviceFoundEvent(Protocol):
-    device_name: str
+    device_id: str
 
 
 @runtime_checkable
 class _SensorSampleEvent(Protocol):
-    live_heart_rate: float
+    live_heart_rate: float | None
 
 
 @runtime_checkable
@@ -26,11 +26,9 @@ class _ReaderErrorEvent(Protocol):
 
 
 class _Controller(Protocol):
-    def submit_sensor_sample(self, live_heart_rate: float) -> None: ...
+    def submit_sensor_sample(self, live_heart_rate: float | None) -> None: ...
 
     def start(self, root: tk.Tk) -> object: ...
-
-    def start_met_calculation(self) -> None: ...
 
     def stop_processing(self) -> None: ...
 
@@ -43,17 +41,16 @@ class MasterThreadHandler:
         self._info_stream = import_module("02_CardioBanBLE_info_stream")
         self._events: queue.Queue[object] = queue.Queue()
         self._stop_event = threading.Event()
-        self._met_activation_scheduled = False
         self._reader_thread: Thread | None = None
-        self._target_device_name: str | None = None
-        self._found_device_name: str | None = None
+        self._target_device_id: str | None = None
+        self._found_device_id: str | None = None
         self._latest_sensor_sample: _SensorSampleEvent | None = None
         self._controller: _Controller | None = None
 
         starter_module = import_module("05_starter_gui")
         self._starter = starter_module.StarterGUI(
             root,
-            on_device_name_confirmed=self._start_device_search,
+            on_device_id_confirmed=self._start_device_search,
             on_start=self._start_live_gui,
         )
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -62,19 +59,18 @@ class MasterThreadHandler:
     def run(self) -> None:
         self.root.mainloop()
 
-    def _start_device_search(self, device_name: str) -> None:
-        self._target_device_name = device_name
-        self._found_device_name = None
+    def _start_device_search(self, device_id: str) -> None:
+        self._target_device_id = device_id
+        self._found_device_id = None
         self._latest_sensor_sample = None
-        self._met_activation_scheduled = False
         self._info_stream.report_connection_status(False)
         self._stop_event.clear()
 
-        reader = self._info_stream.LSLCardioBanBLEInfoStream()
+        reader = self._info_stream.LSLCardioBanInfoStream()
         self._reader_thread = Thread(
             target=reader.run,
             args=(
-                device_name,
+                device_id,
                 self._events,
                 self._stop_event,
             ),
@@ -94,10 +90,10 @@ class MasterThreadHandler:
                 continue
 
             if isinstance(event, _DeviceFoundEvent):
-                self._found_device_name = event.device_name
+                self._found_device_id = event.device_id
                 self._info_stream.report_connection_status(
                     True,
-                    event.device_name,
+                    event.device_id,
                 )
             elif isinstance(event, _SensorSampleEvent):
                 self._latest_sensor_sample = event
@@ -105,7 +101,6 @@ class MasterThreadHandler:
                     self._controller.submit_sensor_sample(
                         event.live_heart_rate
                     )
-                    self._schedule_met_start()
                 elif self._controller is None:
                     self._starter.update_live_heart_rate(
                         event.live_heart_rate
@@ -120,17 +115,16 @@ class MasterThreadHandler:
     def _start_live_gui(
         self,
         profile: dict[str, object],
-        device_name: str,
+        device_id: str,
     ) -> None:
         if (
-            self._found_device_name is None
-            or self._target_device_name is None
-            or self._found_device_name.casefold()
-            != self._target_device_name.casefold()
-            or device_name.casefold() != self._found_device_name.casefold()
+            self._found_device_id is None
+            or self._target_device_id is None
+            or self._found_device_id != self._target_device_id
+            or device_id != self._found_device_id
         ):
             self._starter.set_search_error(
-                "The selected cardioBAN device is no longer ready."
+                "The requested CardioBAN BLE address is no longer ready."
             )
             return
 
@@ -144,7 +138,7 @@ class MasterThreadHandler:
         self._controller = controller_module.BiofeedbackController(
             profile,
             connection_ready=True,
-            device_name=device_name,
+            device_id=device_id,
             on_recording_stopped=self.stop_recording,
         )
         self._controller.start(self.root)
@@ -153,21 +147,6 @@ class MasterThreadHandler:
             self._controller.submit_sensor_sample(
                 self._latest_sensor_sample.live_heart_rate
             )
-            self._schedule_met_start()
-
-    def _schedule_met_start(self) -> None:
-        if (
-            self._met_activation_scheduled
-        ):
-            return
-        self._met_activation_scheduled = True
-        self.root.after_idle(
-            lambda: self.root.after(100, self._activate_met_calculation)
-        )
-
-    def _activate_met_calculation(self) -> None:
-        if self._controller is not None and not self._stop_event.is_set():
-            self._controller.start_met_calculation()
 
     def stop_recording(self) -> None:
         """Stop the reader and processor while leaving the live GUI open."""

@@ -14,6 +14,7 @@ class ECGToBPMConverterTests(unittest.TestCase):
         *,
         duration_seconds: float = 15.0,
         inverted: bool = False,
+        secondary_wave: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
         sample_rate_hz = 1000.0
         timestamps = (
@@ -35,6 +36,10 @@ class ECGToBPMConverterTests(unittest.TestCase):
             samples -= polarity * 0.25 * np.exp(
                 -0.5 * ((timestamps - (beat_time - 0.025)) / 0.008) ** 2
             )
+            if secondary_wave:
+                samples += 0.17 * np.exp(
+                    -0.5 * ((timestamps - (beat_time + 0.28)) / 0.025) ** 2
+                )
         return samples, timestamps
 
     def _convert_in_chunks(
@@ -68,6 +73,24 @@ class ECGToBPMConverterTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(valid_estimates), 8)
         self.assertAlmostEqual(float(np.median(valid_estimates)), 90.0, delta=2.0)
+
+    def test_ignores_weaker_broader_secondary_wave(self) -> None:
+        samples, timestamps = self._make_ecg(67.0, secondary_wave=True)
+
+        estimates = self._convert_in_chunks(samples, timestamps)
+        valid_estimates = [estimate for estimate in estimates if estimate is not None]
+
+        self.assertGreaterEqual(len(valid_estimates), 8)
+        self.assertAlmostEqual(float(np.median(valid_estimates)), 67.0, delta=2.0)
+
+    def test_preserves_genuine_high_rate_qrs_peaks(self) -> None:
+        samples, timestamps = self._make_ecg(180.0)
+
+        estimates = self._convert_in_chunks(samples, timestamps)
+        valid_estimates = [estimate for estimate in estimates if estimate is not None]
+
+        self.assertGreaterEqual(len(valid_estimates), 8)
+        self.assertAlmostEqual(float(np.median(valid_estimates)), 180.0, delta=2.0)
 
     def test_averages_multiple_beat_rates_within_one_second(self) -> None:
         sample_rate_hz = 1000.0
