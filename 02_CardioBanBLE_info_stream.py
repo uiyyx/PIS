@@ -11,7 +11,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Queue
 from threading import Thread
@@ -46,6 +46,7 @@ class DeviceFound:
 @dataclass(frozen=True)
 class SensorSample:
     live_heart_rate: float | None
+    timestamp: float = field(default_factory=time.monotonic)
 
 
 @dataclass(frozen=True)

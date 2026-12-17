@@ -141,15 +141,19 @@ available.
 
 ### Starter UI
 
-`05_starter_gui.py` groups participant ID, gender at birth (Female/Male), age,
-and resting heart rate under `Participant Info`; the selected gender at birth
-also determines the HRmax equation. Connection controls and experiment start
-are grouped under `Connection and Experiment Start`. At the bottom,
-`Set up - only for supervisor` exposes W Stand, W Sit, W Target, and Threshold,
-initially prefilled from the model defaults. Edited values apply only to the
-current session and are included in its saved settings; the module-level
-defaults stay unchanged. Threshold is the burden level that triggers a
-stand-up request. The header reads `Experiment Set-up`; the window title
+`05_starter_gui.py` groups participant ID, gender at birth (Female/Male), and
+age under `Participant Info`; the selected gender at birth also determines the
+HRmax equation. The supervisor selects whether HRrest is entered by the
+participant or measured before the experiment. Connection controls and
+experiment start are grouped under `Connection and Experiment Start`. At the
+bottom,
+`Set up - only for supervisor` exposes W Stand, W Sit, W Target, Threshold,
+Experiment Length (minutes), and Rest HR Retrieval (minutes), initially
+prefilled from the model defaults, 60 minutes, and 15 minutes respectively.
+Edited values apply only to the current session and are saved with the
+experiment; the module-level burden defaults stay unchanged.
+Threshold is the burden level that triggers a stand-up request.
+The header reads `Experiment Set-up`; the window title
 identifies the app and the supplied IISM logo at `assets/iism_logo.png` is also
 used as its icon. The BLE address field is
 pre-filled with `00:80:E1:26:9B:7A` for testing purposes and remains editable.
@@ -176,25 +180,58 @@ pre-filled with `00:80:E1:26:9B:7A` for testing purposes and remains editable.
   GUI exposes per-session overrides for W Stand, W Sit, W Target, and Threshold
   in the supervisor-only section; these do not modify the source defaults.
 
-`05_starter_gui.py` collects gender at birth, age, and HRrest; it validates
-HRrest is below the calculated HRmax. `03_gui.py` groups gender at birth, age, and resting heart rate under
-`Participant Input Parameters`. Its live block shows rounded integer BPM,
-MET, current posture weight `W`, sedentary burden, and a countdown that resets
-after each half-minute burden calculation. A `None` BPM clears HR and MET without
-changing the current burden for an interval with no valid MET values. The
-heart-rate-to-MET estimate and sedentary-burden parameters are not clinically
-validated.
-Both application windows use the same IISM logo/header styling. GUI 03's
-header reads `Experiment`, groups connection status and BLE address under
-`Bio-Signal Connection`, and its experiment log records every 30-second
-burden calculation with valid MET data, including the previous value, new
-value, and signed delta.
+In measured mode, the resting phase instructs the participant to sit back
+comfortably, relax, stay quiet, and move as little as possible. It lasts at
+least 15 minutes: the estimator excludes the first 10 minutes, then takes the
+median of valid one-second BPM readings in the final five minutes. At least
+70% of that measurement window must contain valid readings; otherwise the
+phase must be repeated and experiment start remains disabled. The measured
+HRrest, source, retrieval duration, and valid-sample coverage are saved with
+the participant data. The 10-minute rest requirement follows
+MedlinePlus guidance (https://medlineplus.gov/ency/article/003399.htm); the
+five-minute median window and 70% coverage gate are implementation choices,
+not clinically validated measurements. The ECG-to-BPM converter may hold the
+last valid estimate for up to two seconds and does not expose a flag
+distinguishing held values from newly detected BPM values.
+The resting-HR window opens maximized with standard window controls, so it
+can be restored, resized, or minimized during the phase. It displays the
+CardioBAN connection state and keeps the selected BLE address visible while
+disconnected. A persistent full-screen dialog shows that reconnection to this
+address is being attempted and keeps `Confirm and Continue` disabled until
+connection is restored. The status text turns green when the device reconnects.
+The participant confirms in that dialog before the timer and recording resume;
+paused time and samples received before confirmation are excluded. The dialog
+also allows canceling the resting phase.
+
+`05_starter_gui.py` validates entered or measured HRrest as below the
+calculated HRmax. `03_gui.py` groups gender at birth, age, and resting heart
+rate under `Participant Input Parameters`. Its live block shows rounded
+integer BPM, MET, current posture weight `W`, sedentary burden, and a countdown
+that resets after each half-minute burden calculation. A `None` BPM clears HR
+and MET without changing the current burden for an interval with no valid MET
+values. The heart-rate-to-MET estimate and sedentary-burden parameters are not
+clinically validated.
+Both application windows use the same IISM logo/header styling and scroll
+vertically when their contents exceed the available screen space. GUI 03's
+header reads `Experiment`; it groups connection status and BLE address under
+`Bio-Signal Connection`. Its experiment log records each 30-second burden
+calculation with valid MET data, including the previous value, new value, and
+signed delta. The live burden value also has a progress indicator scaled to
+1.5 times the configured threshold, with the threshold marker at two-thirds
+of the bar. GUI 03 displays the minutes remaining beside Exit Recording and
+automatically stops when the configured duration elapses. If the BioSignal
+connection is lost during the experiment, GUI 03 shows the same full-screen
+recovery dialog and reconnects to the selected BLE address. Sensor samples are
+held until the participant confirms reconnection; the success status turns
+green, and the dialog also offers Stop Recording. After stopping, only the
+supervisor-only Save and Exit button can close the window.
 
 The JSON save path is `ExpData/ExpData_<participant>_<date>.json` (with a
 numeric suffix if needed). In addition to profile, device BLE address,
 HRmax/HRrest, start/end times, and acknowledged prompts, the JSON includes a
 30-second `time_series` with elapsed time, latest BPM, MET, burden, and model
-position. Raw ECG is not saved. The app launches and stops the bridge process
+position. The top-level `latest_position` records the most recently confirmed
+posture. Raw ECG is not saved. The app launches and stops the bridge process
 for the selected address.
 
 ## Tests and verification
@@ -208,8 +245,15 @@ Tests are in `tests/`:
 - `test_biofeedback_metrics.py`: HRmax/MET formulas, half-minute integration,
   automatic position transitions, and invalid intervals.
 - `test_biofeedback_controller.py`: live metric updates, valid 30-second
-  burden-log transitions, and time-series recording.
-- `test_gui_metric_formatting.py`: whole-number live BPM and compact W display.
+  burden-log transitions, experiment duration, and time-series recording.
+- `test_gui_metric_formatting.py`: whole-number live BPM, compact W display,
+  threshold-relative burden progress, and minute-resolution countdown.
+- `test_experiment_settings.py`: positive whole-minute duration validation.
+- `test_resting_heart_rate.py`: final-window median estimation, invalid-sample
+  handling, minimum valid-signal coverage, and pause/resume behavior.
+- `test_master_thread_handler.py`: reconnect retry selection and reader
+  lifecycle during resting-HR retrieval and live experiments, including
+  withholding samples until reconnection is confirmed.
 
 Run it from the repository root:
 
@@ -217,10 +261,17 @@ Run it from the repository root:
 & '.\.venv\Scripts\python.exe' -m unittest discover -s tests -v
 ```
 
-The latest complete test run passed all 28 tests. A hidden Tk smoke check
-verified both branded headers, logo loading, and the rendered burden-log entry.
-The bridge x64 Release build also succeeded. No automated Tkinter end-to-end
-UI test is present.
+The latest complete test run passed all 51 tests, including resting-HR
+estimation, reconnect scheduling, and metadata persistence. Tk smoke checks
+exercise entered and measured HRrest flows, including enabling experiment
+start only after a valid estimate and pausing/resuming on a simulated
+disconnect. Additional Tk smoke checks verified both reconnect dialogs are
+maximized, show the selected address, change the confirmation status to green,
+and resume only after confirmation; GUI 03 also withholds samples until then.
+Earlier hidden Tk smoke checks verified branding, burden progress, automatic
+scrollbar visibility, resizing, mouse-wheel scrolling, and duration-triggered
+stop behavior. The bridge x64 Release build also succeeded. No automated
+Tkinter end-to-end UI test is present.
 
 ## Repository and Git state at snapshot
 
@@ -234,8 +285,10 @@ uncommitted:
   `CardioBan_connector_cpp/stream_bridge/HANDOFF.md`,
   `CardioBan_connector_cpp/stream_bridge/README.md`, and `REPO_CONTEXT.md`.
 - Untracked: `biofeedback_metrics.py`, `cardioban_device.py`,
+  `connection_recovery_dialog.py`,
   `tests/test_biofeedback_controller.py`, `tests/test_biofeedback_metrics.py`,
-  and `tests/test_cardioban_device.py`. `ecg_to_bpm.py` and
+  `tests/test_cardioban_device.py`, `tests/test_master_thread_handler.py`,
+  and `tests/test_resting_heart_rate.py`. `ecg_to_bpm.py` and
   `tests/test_ecg_to_bpm.py` are existing tracked project files.
 - The `.venv/`, ignored SDK distribution, and bridge `obj/`/`out/` are local or
   generated assets. Do not add the SDK, participant data, or generated binaries

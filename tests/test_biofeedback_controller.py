@@ -84,6 +84,69 @@ class BiofeedbackControllerTests(unittest.TestCase):
             },
         )
 
+    def test_experiment_length_defaults_and_saves_session_override(self) -> None:
+        module = importlib.import_module(
+            "04_data_processing_and_change_trigger"
+        )
+        profile = {
+            "Gender": 1,
+            "SexAtBirth": "male",
+            "Age": 40,
+            "RestHeartRate": 60.0,
+            "HRmaxEstimated": 180.0,
+            "BLEAddress": "00:80:E1:26:9B:7A",
+        }
+
+        default_controller = module.BiofeedbackController(profile)
+        self.assertEqual(default_controller.experiment_length_minutes, 60)
+        self.assertEqual(
+            default_controller.experiment_data["experiment_length_minutes"],
+            60,
+        )
+
+        profile["ExperimentLengthMinutes"] = 25
+        custom_controller = module.BiofeedbackController(profile)
+        self.assertEqual(custom_controller.experiment_length_minutes, 25)
+        self.assertEqual(
+            custom_controller.experiment_data["experiment_length_minutes"],
+            25,
+        )
+
+    def test_persists_resting_hr_measurement_metadata(self) -> None:
+        module = importlib.import_module(
+            "04_data_processing_and_change_trigger"
+        )
+        profile = {
+            "Gender": 1,
+            "SexAtBirth": "male",
+            "Age": 40,
+            "RestHeartRate": 62.5,
+            "HRmaxEstimated": 180.0,
+            "BLEAddress": "00:80:E1:26:9B:7A",
+            "RestHeartRateSource": "ecg-measured",
+            "RestHeartRateRetrievalMinutes": 15,
+            "RestHeartRateValidCoverage": 0.94,
+        }
+
+        controller = module.BiofeedbackController(profile)
+
+        self.assertEqual(
+            controller.experiment_data["participant"]["RestHeartRateSource"],
+            "ecg-measured",
+        )
+        self.assertEqual(
+            controller.experiment_data["participant"][
+                "RestHeartRateRetrievalMinutes"
+            ],
+            15,
+        )
+        self.assertEqual(
+            controller.experiment_data["participant"][
+                "RestHeartRateValidCoverage"
+            ],
+            0.94,
+        )
+
     def test_updates_live_hr_met_burden_and_30_second_record(self) -> None:
         controller, gui, worker = self._make_controller()
         try:
@@ -179,15 +242,16 @@ class BiofeedbackControllerTests(unittest.TestCase):
             self.assertEqual(gui.metric_updates[-1]["W"], 1.0)
             self.assertEqual(gui.metric_updates[-1]["SedentaryBurden"], 0.25)
             self.assertEqual(
-                controller.experiment_data["current_position"],
+                controller.experiment_data["latest_position"],
                 "sit",
             )
+            self.assertNotIn("current_position", controller.experiment_data)
 
             controller._record_action("stand", 60.0, "confirmed")
 
             self.assertEqual(gui.metric_updates[-1], {"W": 1.2})
             self.assertEqual(
-                controller.experiment_data["current_position"],
+                controller.experiment_data["latest_position"],
                 "stand",
             )
         finally:

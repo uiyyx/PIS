@@ -25,6 +25,10 @@ from biofeedback_metrics import (
     estimate_met,
 )
 from cardioban_device import normalize_ble_address
+from experiment_settings import (
+    DEFAULT_EXPERIMENT_LENGTH_MINUTES,
+    parse_experiment_length_minutes,
+)
 
 Action = Literal["sit", "stand"]
 INITIAL_PROFILE_KEYS = (
@@ -65,6 +69,7 @@ class BiofeedbackController:
         connection_ready: bool = False,
         device_id: str | None = None,
         on_recording_stopped: Callable[[], None] | None = None,
+        on_reconnection_confirmed: Callable[[], bool] | None = None,
     ) -> None:
         missing = set(INITIAL_PROFILE_KEYS) - set(initial_profile)
         if missing:
@@ -76,6 +81,13 @@ class BiofeedbackController:
         self.profile: dict[str, object] = {
             key: initial_profile[key] for key in INITIAL_PROFILE_KEYS
         }
+        for key in (
+            "RestHeartRateSource",
+            "RestHeartRateRetrievalMinutes",
+            "RestHeartRateValidCoverage",
+        ):
+            if key in initial_profile:
+                self.profile[key] = initial_profile[key]
         if "ParticipantID" in initial_profile:
             self.profile["ParticipantID"] = initial_profile["ParticipantID"]
         self.hrmax = float(self.profile["HRmaxEstimated"])
@@ -90,6 +102,12 @@ class BiofeedbackController:
                 initial_profile.get("Threshold", BURDEN_THRESHOLD)
             ),
         }
+        self.experiment_length_minutes = parse_experiment_length_minutes(
+            initial_profile.get(
+                "ExperimentLengthMinutes",
+                DEFAULT_EXPERIMENT_LENGTH_MINUTES,
+            )
+        )
         if not all(
             math.isfinite(value) and value > 0
             for value in self.burden_settings.values()
@@ -110,6 +128,7 @@ class BiofeedbackController:
                 "profile's requested address."
             )
         self._on_recording_stopped = on_recording_stopped
+        self._on_reconnection_confirmed = on_reconnection_confirmed
         self.actions: list[dict[str, object]] = []
         self._burden_tracker = SedentaryBurdenTracker(
             target_met=self.burden_settings["WTarget"],
@@ -125,9 +144,10 @@ class BiofeedbackController:
             "HRrest_estimated": self.hrrest,
             "start_time": None,
             "end_time": None,
+            "experiment_length_minutes": self.experiment_length_minutes,
             "actions": self.actions,
             "initial_position": "sit",
-            "current_position": "sit",
+            "latest_position": "sit",
             "met_value": None,
             "sedentary_burden": self._burden_tracker.value,
             "burden_settings": self.burden_settings.copy(),
@@ -161,12 +181,14 @@ class BiofeedbackController:
                 "BurdenCountdownSeconds": None,
             },
             burden_threshold=self._burden_tracker.threshold,
+            experiment_length_minutes=self.experiment_length_minutes,
             connection_ready=self.connection_ready,
             device_id=self.device_id,
             on_action_confirmed=self._record_action,
             on_start_time=self._record_start_time,
             on_end_time=self._record_end_time,
             on_recording_stopped=self._recording_stopped,
+            on_reconnection_confirmed=self._on_reconnection_confirmed,
             on_save_and_exit=self.save_experiment_data,
             on_close=self._unsubscribe_from_connection_status,
         )
@@ -198,7 +220,7 @@ class BiofeedbackController:
     ) -> None:
         with self._state_lock:
             self._burden_tracker.confirm_position(action)
-            self.experiment_data["current_position"] = (
+            self.experiment_data["latest_position"] = (
                 self._burden_tracker.position
             )
             weight = self._burden_tracker.current_weight
@@ -249,7 +271,7 @@ class BiofeedbackController:
                 countdown = self._burden_tracker.seconds_until_update
                 self.experiment_data["met_value"] = met
                 self.experiment_data["sedentary_burden"] = burden
-                self.experiment_data["current_position"] = (
+                self.experiment_data["latest_position"] = (
                     self._burden_tracker.position
                 )
                 self._record_measurement(

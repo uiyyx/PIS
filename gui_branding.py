@@ -13,8 +13,21 @@ def create_application_header(
     title: str,
 ) -> tuple[ttk.Frame, tk.PhotoImage]:
     """Create the shared IISM logo header and set the application icon."""
+    ttk.Style(root).configure(
+        "TLabelframe.Label",
+        font=("Segoe UI", 10, "bold"),
+    )
     logo_path = Path(__file__).resolve().parent / "assets" / "iism_logo.png"
-    logo = tk.PhotoImage(master=root, file=str(logo_path)).subsample(6, 6)
+    original_logo = tk.PhotoImage(master=root, file=str(logo_path)).subsample(
+        6, 6
+    )
+    scaled_logo = original_logo.zoom(4, 4).subsample(5, 5)
+    logo_width = round(original_logo.width() * 0.8)
+    logo_height = round(original_logo.height() * 0.8)
+    # Tk only scales by integer factors; crop the 4:5 approximation to 80%.
+    logo = scaled_logo.copy(
+        from_coords=(0, 0, logo_width, logo_height)
+    )
     root.iconphoto(True, logo)
 
     header = ttk.Frame(parent)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import math
 import queue
 import time
 import tkinter as tk
@@ -11,7 +13,13 @@ from importlib import import_module
 from tkinter import messagebox, ttk
 from typing import Literal
 
+from connection_recovery_dialog import ConnectionRecoveryDialog
 from gui_branding import create_application_header
+from experiment_settings import (
+    DEFAULT_EXPERIMENT_LENGTH_MINUTES,
+    parse_experiment_length_minutes,
+)
+from scrollable_frame import ScrollableFrame
 
 Action = Literal["sit", "stand"]
 MetricValue = object
@@ -21,6 +29,7 @@ GUIUpdate = (
     | tuple[Literal["connection"], tuple[bool, str | None]]
     | tuple[Literal["burden"], tuple[float, float, float]]
 )
+SECONDS_PER_MINUTE = 60.0
 
 PARTICIPANT_METRIC_NAMES = (
     "Gender",
@@ -59,6 +68,8 @@ ACTION_TEXT: dict[Action, str] = {
 PROMPT_SOUND_INTERVAL_MS = 1_000
 ACTION_BLINK_INTERVAL_MS = 250
 IDLE_ACTION_TEXT = "Stay as your are ;)"
+BURDEN_PROGRESS_RANGE_MULTIPLIER = 1.5
+BURDEN_THRESHOLD_MARKER_FRACTION = 2 / 3
 
 
 def _format_metric_value(name: str, value: MetricValue) -> str:
@@ -71,6 +82,28 @@ def _format_metric_value(name: str, value: MetricValue) -> str:
     if name in ("RestHeartRate", "W"):
         return f"{float(value):g}"
     return str(value)
+
+
+def _burden_progress_fraction(value: float, threshold: float) -> float:
+    if not math.isfinite(threshold) or threshold <= 0:
+        raise ValueError("Burden threshold must be a positive finite number.")
+    if not math.isfinite(threshold * BURDEN_PROGRESS_RANGE_MULTIPLIER):
+        raise ValueError("Burden threshold is too large for the progress scale.")
+    if not math.isfinite(value):
+        raise ValueError("Sedentary burden must be finite.")
+    return min(
+        1.0,
+        max(
+            0.0,
+            value / threshold / BURDEN_PROGRESS_RANGE_MULTIPLIER,
+        ),
+    )
+
+
+def _minutes_remaining(seconds: float) -> int:
+    if not math.isfinite(seconds):
+        raise ValueError("Remaining experiment time must be finite.")
+    return max(0, math.ceil(max(0.0, seconds) / SECONDS_PER_MINUTE))
 
 
 class BiofeedbackGUI:
@@ -86,30 +119,45 @@ class BiofeedbackGUI:
         initial_values: Mapping[str, MetricValue] | None = None,
         *,
         burden_threshold: float = 15.0,
+        experiment_length_minutes: int = DEFAULT_EXPERIMENT_LENGTH_MINUTES,
         connection_ready: bool = False,
         device_id: str | None = None,
         on_action_confirmed: Callable[[Action, float, str], None] | None = None,
         on_start_time: Callable[[str], None] | None = None,
         on_end_time: Callable[[str], None] | None = None,
         on_recording_stopped: Callable[[], None] | None = None,
+        on_reconnection_confirmed: Callable[[], bool] | None = None,
         on_save_and_exit: Callable[[], None] | None = None,
         on_close: Callable[[], None] | None = None,
         poll_interval_ms: int = 50,
     ) -> None:
         self.root = root
         self.burden_threshold = float(burden_threshold)
+        _burden_progress_fraction(0.0, self.burden_threshold)
+        self._burden_progress_value = 0.0
+        self.experiment_length_minutes = parse_experiment_length_minutes(
+            experiment_length_minutes
+        )
         self._on_start_time = on_start_time
         self._on_end_time = on_end_time
         self._on_recording_stopped = on_recording_stopped
+        self._on_reconnection_confirmed = on_reconnection_confirmed
         self._on_save_and_exit = on_save_and_exit
         self._on_close = on_close
         self._on_action_confirmed = on_action_confirmed
         self._poll_interval_ms = poll_interval_ms
         self._updates_after_id: str | None = None
+        self._time_remaining_after_id: str | None = None
         self._updates: queue.Queue[GUIUpdate] = queue.Queue()
         self._values: dict[str, tk.StringVar] = {}
         self._current_action: Action | None = None
         self._recording_ended = False
+        self._connection_ready = connection_ready
+        self._device_id = device_id
+        self._awaiting_reconnect_confirmation = False
+        self._connection_dialog_pending = False
+        self._connection_dialog_after_id: str | None = None
+        self._connection_dialog: ConnectionRecoveryDialog | None = None
         self._prompt_sound_after_id: str | None = None
         self._action_blink_after_id: str | None = None
         self._action_blink_visible = True
@@ -119,17 +167,21 @@ class BiofeedbackGUI:
             timespec="seconds",
         )
         self._start_monotonic = time.monotonic()
+        self._experiment_deadline = (
+            self._start_monotonic
+            + self.experiment_length_minutes * SECONDS_PER_MINUTE
+        )
 
         self.root.title("Experiment | CardioBAN - IISM | KIT Karlsruhe")
-        self.root.minsize(700, 900)
-        self._container = ttk.Frame(self.root, padding=16)
-        self._container.pack(fill="both", expand=True)
+        self._scrollable = ScrollableFrame(self.root, padding=12)
+        self._scrollable.pack(fill="both", expand=True)
+        self._container = self._scrollable.content
         self._header_frame, self._logo_image = create_application_header(
             self.root,
             self._container,
             "Experiment",
         )
-        self._header_frame.pack(anchor="w", pady=(0, 12))
+        self._header_frame.pack(anchor="w", pady=(0, 8))
         self._build_widgets()
         self._append_log(f"Start time: {self._start_time}")
         if self._on_start_time is not None:
@@ -139,7 +191,11 @@ class BiofeedbackGUI:
         if initial_values:
             self._apply_metrics(initial_values)
         self._process_updates()
+        self._scrollable.fit_content_to_screen(minimum_width=700)
         self.root.protocol("WM_DELETE_WINDOW", self._confirm_exit)
+        self.root.resizable(True, True)
+        self.root.state("zoomed")
+        self._update_time_remaining()
 
     def update_metrics(self, **values: MetricValue) -> None:
         """Queue one or more named metric changes from any thread."""
@@ -175,8 +231,10 @@ class BiofeedbackGUI:
 
     def close(self) -> None:
         """Stop the GUI timer and close the window."""
+        self._destroy_connection_dialog(restore_parent_grab=False)
         self._cancel_prompt_sound()
         self._cancel_action_blink()
+        self._cancel_experiment_timer()
         updates_after_id = self._updates_after_id
         self._updates_after_id = None
         if updates_after_id is not None:
@@ -224,21 +282,62 @@ class BiofeedbackGUI:
 
                 value = tk.StringVar(value="—")
                 self._values[name] = value
+                burden_row: ttk.Frame | None = None
+                if name == "SedentaryBurden":
+                    burden_row = ttk.Frame(values_frame)
+                    burden_row.grid(
+                        row=row,
+                        column=1,
+                        sticky="ew",
+                        pady=5,
+                    )
+                    burden_row.columnconfigure(1, weight=1)
                 entry = ttk.Entry(
-                    values_frame,
+                    (
+                        burden_row
+                        if burden_row is not None
+                        else values_frame
+                    ),
                     textvariable=value,
                     state="readonly",
                     font=("Segoe UI", 12),
-                    width=24,
+                    width=12 if burden_row is not None else 24,
                 )
-                entry.grid(row=row, column=1, sticky="ew", pady=5)
-                if name == "SedentaryBurden":
+                if burden_row is None:
+                    entry.grid(row=row, column=1, sticky="ew", pady=5)
+                else:
+                    entry.grid(row=0, column=0, sticky="w")
                     self._burden_entry = entry
+                    style = ttk.Style(self.root)
+                    canvas_background = style.lookup(
+                        "TFrame",
+                        "background",
+                    )
+                    self._burden_progress_canvas = tk.Canvas(
+                        burden_row,
+                        height=36,
+                        width=220,
+                        background=canvas_background or "#f0f0f0",
+                        highlightthickness=0,
+                        borderwidth=0,
+                        takefocus=False,
+                    )
+                    self._burden_progress_canvas.grid(
+                        row=0,
+                        column=1,
+                        sticky="ew",
+                        padx=(10, 0),
+                    )
+                    self._burden_progress_canvas.bind(
+                        "<Configure>",
+                        self._draw_burden_progress,
+                    )
+                    self._draw_burden_progress()
 
         self._action_frame = ttk.LabelFrame(
             parent,
             text="Activity Prompt",
-            padding=18,
+            padding=12,
         )
         self._action_frame.pack(fill="both", expand=True)
         self._action_label = ttk.Label(
@@ -252,7 +351,7 @@ class BiofeedbackGUI:
         self._action_label.pack(fill="both", expand=True, pady=(8, 16))
         self._confirm_position_button = ttk.Button(
             self._action_frame,
-            text="Acknowledge Action",
+            text="Confirm Action",
             command=self._confirm_position_change,
             state="disabled",
         )
@@ -261,12 +360,12 @@ class BiofeedbackGUI:
         log_frame = ttk.LabelFrame(
             parent,
             text="Experiment Log",
-            padding=8,
+            padding=6,
         )
-        log_frame.pack(fill="x", pady=(12, 0))
+        log_frame.pack(fill="x", pady=(8, 0))
         self._experiment_log = tk.Listbox(
             log_frame,
-            height=4,
+            height=3,
             exportselection=False,
             font=("Segoe UI", 9),
         )
@@ -278,12 +377,35 @@ class BiofeedbackGUI:
         self._experiment_log.configure(yscrollcommand=scrollbar.set)
         self._experiment_log.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
+        exit_controls = ttk.Frame(parent)
+        exit_controls.pack(fill="x", pady=(8, 0))
+        time_remaining_frame = ttk.Frame(exit_controls)
+        time_remaining_frame.pack(side="right", padx=(12, 0))
+        ttk.Label(
+            time_remaining_frame,
+            text="Time Left (min):",
+        ).pack(side="left", padx=(0, 8))
+        self._time_remaining_value = tk.StringVar(
+            value=str(self.experiment_length_minutes)
+        )
+        ttk.Entry(
+            time_remaining_frame,
+            textvariable=self._time_remaining_value,
+            state="readonly",
+            width=6,
+            justify="center",
+        ).pack(side="left")
         self._exit_button = ttk.Button(
-            parent,
+            exit_controls,
             text="Exit Recording",
             command=self._confirm_exit,
         )
-        self._exit_button.pack(fill="x", pady=(12, 0), ipady=6)
+        self._exit_button.pack(
+            side="left",
+            fill="x",
+            expand=True,
+            ipady=6,
+        )
 
         self._supervisor_frame = ttk.LabelFrame(
             parent,
@@ -292,7 +414,7 @@ class BiofeedbackGUI:
         )
         self._supervisor_text_label = ttk.Label(
             self._supervisor_frame,
-            text="Only the supervisor should save and exit this session.",
+            text="The experiment has finished. Only the supervisor should save and exit this session.",
             wraplength=560,
         )
         self._supervisor_text_label.pack(anchor="w", pady=(0, 8))
@@ -334,30 +456,209 @@ class BiofeedbackGUI:
         if ready and (device_id is None or not device_id.strip()):
             raise ValueError("A BLE address is required when CardioBAN is ready")
 
+        was_ready = self._connection_ready
+        if device_id is not None:
+            self._device_id = device_id
+        self._connection_ready = ready
         self._connection_status_label.configure(
             text="Connected" if ready else "Disconnected",
             foreground="#2e7d32" if ready else "#b71c1c",
         )
         self._device_id_label.configure(
-            text=f"BLE address: {device_id}" if device_id else "BLE address: —"
+            text=(
+                f"BLE address: {self._device_id}"
+                if self._device_id
+                else "BLE address: —"
+            )
         )
+        if not ready:
+            if was_ready:
+                self._awaiting_reconnect_confirmation = True
+                self._schedule_connection_dialog()
+            if self._connection_dialog is not None:
+                self._connection_dialog.update_connection_status(
+                    False,
+                    self._device_id,
+                )
+            return
+
+        if (
+            self._awaiting_reconnect_confirmation
+            and self._connection_dialog is not None
+        ):
+            self._connection_dialog.update_connection_status(
+                True,
+                self._device_id,
+            )
+
+    def _schedule_connection_dialog(self) -> None:
+        if (
+            self._connection_dialog_pending
+            or self._connection_dialog is not None
+            or self._recording_ended
+        ):
+            return
+        self._connection_dialog_pending = True
+        self._connection_dialog_after_id = self.root.after_idle(
+            self._show_connection_dialog
+        )
+
+    def _show_connection_dialog(self) -> None:
+        self._connection_dialog_pending = False
+        self._connection_dialog_after_id = None
+        if (
+            self._recording_ended
+            or not self._awaiting_reconnect_confirmation
+            or self._connection_dialog is not None
+        ):
+            return
+        self._connection_dialog = ConnectionRecoveryDialog(
+            self.root,
+            device_id=self._device_id,
+            on_confirm=self._confirm_reconnection,
+            on_cancel=self._stop_recording_from_connection_dialog,
+            cancel_text="Stop Recording",
+        )
+        self._connection_dialog.update_connection_status(
+            self._connection_ready,
+            self._device_id,
+        )
+
+    def _confirm_reconnection(self) -> None:
+        if (
+            self._recording_ended
+            or not self._connection_ready
+            or not self._awaiting_reconnect_confirmation
+        ):
+            return
+        if (
+            self._on_reconnection_confirmed is not None
+            and not self._on_reconnection_confirmed()
+        ):
+            self._connection_ready = False
+            self._connection_status_label.configure(
+                text="Disconnected",
+                foreground="#b71c1c",
+            )
+            if self._connection_dialog is not None:
+                self._connection_dialog.update_connection_status(
+                    False,
+                    self._device_id,
+                )
+            return
+
+        self._awaiting_reconnect_confirmation = False
+        self._destroy_connection_dialog(restore_parent_grab=True)
+
+    def _stop_recording_from_connection_dialog(self) -> None:
+        self._destroy_connection_dialog(restore_parent_grab=True)
+        self._end_recording()
+
+    def _destroy_connection_dialog(self, *, restore_parent_grab: bool) -> None:
+        after_id = self._connection_dialog_after_id
+        self._connection_dialog_after_id = None
+        self._connection_dialog_pending = False
+        if after_id is not None:
+            self.root.after_cancel(after_id)
+        dialog = self._connection_dialog
+        self._connection_dialog = None
+        if dialog is not None:
+            dialog.destroy(restore_parent_grab=restore_parent_grab)
 
     def _apply_metrics(self, values: Mapping[str, MetricValue]) -> None:
         for name, value in values.items():
             self._values[name].set(_format_metric_value(name, value))
 
         if "SedentaryBurden" in values:
-            try:
-                burden = values["SedentaryBurden"]
-                above_threshold = (
-                    burden is not None
-                    and float(burden) >= self.burden_threshold
-                )
-            except (TypeError, ValueError):
-                above_threshold = False
+            raw_burden = values["SedentaryBurden"]
+            above_threshold = False
+            if raw_burden is not None:
+                try:
+                    burden = float(raw_burden)
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        "Sedentary burden must be numeric."
+                    ) from error
+                _burden_progress_fraction(burden, self.burden_threshold)
+                self._burden_progress_value = burden
+                self._draw_burden_progress()
+                above_threshold = burden >= self.burden_threshold
             self._burden_entry.configure(
-                foreground="#c62828" if above_threshold else "#202020"
+                foreground=(
+                    "#c62828"
+                    if above_threshold
+                    else "#202020"
+                )
             )
+
+    def _draw_burden_progress(self, _event: tk.Event | None = None) -> None:
+        canvas = self._burden_progress_canvas
+        canvas.delete("all")
+        width = canvas.winfo_width()
+        if width <= 20:
+            return
+
+        left = 5
+        right = width - 5
+        track_top = 3
+        track_bottom = 16
+        track_width = right - left
+        threshold_x = (
+            left + track_width * BURDEN_THRESHOLD_MARKER_FRACTION
+        )
+        fill_x = left + track_width * _burden_progress_fraction(
+            self._burden_progress_value,
+            self.burden_threshold,
+        )
+        canvas.create_rectangle(
+            left,
+            track_top,
+            right,
+            track_bottom,
+            fill="#e1e5eb",
+            outline="",
+            tags=("track",),
+        )
+        if fill_x > left:
+            canvas.create_rectangle(
+                left,
+                track_top,
+                fill_x,
+                track_bottom,
+                fill=(
+                    "#c62828"
+                    if self._burden_progress_value >= self.burden_threshold
+                    else "#388e3c"
+                ),
+                outline="",
+                tags=("progress",),
+            )
+        canvas.create_line(
+            threshold_x,
+            track_top - 2,
+            threshold_x,
+            track_bottom + 2,
+            fill="#202020",
+            width=2,
+            tags=("threshold-marker",),
+        )
+        canvas.create_text(
+            left,
+            28,
+            text="0",
+            anchor="w",
+            font=("Segoe UI", 8),
+            fill="#404040",
+        )
+        canvas.create_text(
+            threshold_x,
+            28,
+            text=f"Threshold {self.burden_threshold:g}",
+            anchor="center",
+            font=("Segoe UI", 8),
+            fill="#202020",
+            tags=("threshold-label",),
+        )
 
     def _apply_action(self, action: Action) -> None:
         if self._recording_ended:
@@ -429,6 +730,33 @@ class BiofeedbackGUI:
             return
         self._end_recording()
 
+    def _update_time_remaining(self) -> None:
+        self._time_remaining_after_id = None
+        if self._recording_ended:
+            return
+
+        remaining_seconds = self._experiment_deadline - time.monotonic()
+        minutes_remaining = _minutes_remaining(remaining_seconds)
+        self._time_remaining_value.set(str(minutes_remaining))
+        if remaining_seconds <= 0:
+            self._end_recording()
+            return
+
+        seconds_until_next_minute = (
+            remaining_seconds - (minutes_remaining - 1) * SECONDS_PER_MINUTE
+        )
+        delay_ms = max(1, math.ceil(seconds_until_next_minute * 1000))
+        self._time_remaining_after_id = self.root.after(
+            delay_ms,
+            self._update_time_remaining,
+        )
+
+    def _cancel_experiment_timer(self) -> None:
+        after_id = self._time_remaining_after_id
+        self._time_remaining_after_id = None
+        if after_id is not None:
+            self.root.after_cancel(after_id)
+
     def _play_prompt_sound(self) -> None:
         try:
             winsound = import_module("winsound")
@@ -483,6 +811,16 @@ class BiofeedbackGUI:
         if self._recording_ended:
             return
 
+        self._awaiting_reconnect_confirmation = False
+        self._destroy_connection_dialog(restore_parent_grab=False)
+        self._time_remaining_value.set(
+            str(
+                _minutes_remaining(
+                    self._experiment_deadline - time.monotonic()
+                )
+            )
+        )
+        self._cancel_experiment_timer()
         self._cancel_prompt_sound()
         self._cancel_action_blink()
         end_time = datetime.now().astimezone().isoformat(
@@ -516,7 +854,7 @@ class BiofeedbackGUI:
         if self._on_recording_stopped is not None:
             self._on_recording_stopped()
         messagebox.showinfo(
-            "Contact the Supervisor",
+            "End of experiment. Contact the Supervisor",
             "Please reach out to the supervisor. Only the supervisor should save and exit this session.",
             parent=self.root,
         )
