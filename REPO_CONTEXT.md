@@ -1,6 +1,6 @@
 # PIS repository context
 
-Snapshot written 2026-12-16. This file is a handoff for another coding agent.
+Snapshot written 2026-12-17. This file is a handoff for another coding agent.
 It describes the current working tree and observed behavior; verify relevant
 details against source before making changes.
 
@@ -157,6 +157,7 @@ The header reads `Experiment Set-up`; the window title
 identifies the app and the supplied IISM logo at `assets/iism_logo.png` is also
 used as its icon. The BLE address field is
 pre-filled with `00:80:E1:26:9B:7A` for testing purposes and remains editable.
+The Starter window opens maximized and remains resizable and minimizable.
 
 ### MET and activity feedback
 
@@ -224,7 +225,9 @@ connection is lost during the experiment, GUI 03 shows the same full-screen
 recovery dialog and reconnects to the selected BLE address. Sensor samples are
 held until the participant confirms reconnection; the success status turns
 green, and the dialog also offers Stop Recording. After stopping, only the
-supervisor-only Save and Exit button can close the window.
+supervisor-only Save and Exit button can close the window. GUI 03 opens
+maximized while remaining resizable and minimizable. The shared header logo is
+displayed 20% smaller in the Starter, resting-HR, and GUI 03 windows.
 
 The JSON save path is `ExpData/ExpData_<participant>_<date>.json` (with a
 numeric suffix if needed). In addition to profile, device BLE address,
@@ -273,26 +276,14 @@ scrollbar visibility, resizing, mouse-wheel scrolling, and duration-triggered
 stop behavior. The bridge x64 Release build also succeeded. No automated
 Tkinter end-to-end UI test is present.
 
-## Repository and Git state at snapshot
+## Repository state at snapshot
 
-The latest commit observed was `a93badf v1, seperate gui and information
-system`. The implementation and documentation changes listed below are
-uncommitted:
-
-- Modified: `01_master_thread_handler.py`, `02_CardioBanBLE_info_stream.py`,
-  `03_gui.py`, `04_data_processing_and_change_trigger.py`, `05_starter_gui.py`,
-  `CardioBan_connector_cpp/stream_bridge/CardioBanStreamBridge.vcxproj`,
-  `CardioBan_connector_cpp/stream_bridge/HANDOFF.md`,
-  `CardioBan_connector_cpp/stream_bridge/README.md`, and `REPO_CONTEXT.md`.
-- Untracked: `biofeedback_metrics.py`, `cardioban_device.py`,
-  `connection_recovery_dialog.py`,
-  `tests/test_biofeedback_controller.py`, `tests/test_biofeedback_metrics.py`,
-  `tests/test_cardioban_device.py`, `tests/test_master_thread_handler.py`,
-  and `tests/test_resting_heart_rate.py`. `ecg_to_bpm.py` and
-  `tests/test_ecg_to_bpm.py` are existing tracked project files.
-- The `.venv/`, ignored SDK distribution, and bridge `obj/`/`out/` are local or
-  generated assets. Do not add the SDK, participant data, or generated binaries
-  to source control by accident.
+The code baseline is commit `50eaa3b` (`v4 estimate restHR, reconnecting,
+fully working`) on branch `main`. The worktree was clean before this handoff
+refresh; this documentation update may be uncommitted. The `.venv/`, ignored
+SDK distribution, and bridge `obj/`/`out/` are local or generated assets. Do
+not add the SDK, participant data, or generated binaries to source control by
+accident.
 
 Review `git status --short` before staging or committing.
 
