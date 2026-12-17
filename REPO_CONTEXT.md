@@ -1,6 +1,6 @@
 # PIS repository context
 
-Snapshot written 2026-12-17. This file is a handoff for another coding agent.
+Snapshot written 2026-12-17. This file is a handoff for other developers.
 It describes the current working tree and observed behavior; verify relevant
 details against source before making changes.
 
