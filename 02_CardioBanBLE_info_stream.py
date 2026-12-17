@@ -18,6 +18,7 @@ from threading import Thread
 
 from pylsl import StreamInlet, resolve_streams
 
+from app_paths import bundled_resource_path
 from cardioban_device import normalize_ble_address, stream_matches_ble_address
 from ecg_to_bpm import ECGToBPMConverter
 
@@ -98,14 +99,13 @@ class CardioBanBridgeProcess:
 
     def __init__(self, device_id: str) -> None:
         self.device_id = normalize_ble_address(device_id)
-        self.executable = (
-            Path(__file__).resolve().parent
-            / "CardioBan_connector_cpp"
-            / "stream_bridge"
-            / "out"
-            / "x64"
-            / "Release"
-            / "CardioBanStreamBridge.exe"
+        self.executable = bundled_resource_path(
+            "CardioBan_connector_cpp",
+            "stream_bridge",
+            "out",
+            "x64",
+            "Release",
+            "CardioBanStreamBridge.exe",
         )
         self._process: subprocess.Popen[str] | None = None
         self._output: deque[str] = deque(maxlen=50)

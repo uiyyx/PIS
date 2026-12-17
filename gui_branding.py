@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
+
+from app_paths import bundled_resource_path
 
 
 def create_application_header(
@@ -17,7 +18,7 @@ def create_application_header(
         "TLabelframe.Label",
         font=("Segoe UI", 10, "bold"),
     )
-    logo_path = Path(__file__).resolve().parent / "assets" / "iism_logo.png"
+    logo_path = bundled_resource_path("assets", "iism_logo.png")
     original_logo = tk.PhotoImage(master=root, file=str(logo_path)).subsample(
         6, 6
     )
